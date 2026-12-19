@@ -11,7 +11,7 @@ export async function connectToMongoDB() {
     console.dir(err);
   }
 }
-export const db =client.db('marketplaceDB')
+export const db =client.db('marketPlaceDB')
 // Call this only when your application terminates
 export async function disconnectFromMongoDB() {
   await client.close();

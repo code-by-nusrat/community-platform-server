@@ -1,0 +1,207 @@
+import { ObjectId } from "mongodb";
+
+import { db } from "../../config/db.js";
+import type { AuthUser } from "../../middleware/auth.js";
+import { listingsCollection } from "../listings/listings.model.js";
+import { reviewsCollection } from "../reviews/reviews.model.js";
+import { ordersCollection, type Order } from "./orders.model.js";
+
+type CreateOrderInput = {
+  listingId: string;
+  shippingAddress: string;
+};
+
+let indexesReady: Promise<unknown> | null = null;
+
+function ensureIndexes() {
+  indexesReady ??= Promise.all([
+    ordersCollection.createIndex({ buyerId: 1, createdAt: -1 }),
+    ordersCollection.createIndex({ sellerId: 1, createdAt: -1 }),
+  ]).catch(() => undefined);
+  return indexesReady;
+}
+
+export async function createOrder(buyer: AuthUser, input: CreateOrderInput) {
+  await ensureIndexes();
+
+  if (!ObjectId.isValid(input.listingId)) {
+    throw new Error("Invalid listing id.");
+  }
+
+  const listing = await listingsCollection.findOne({
+    _id: new ObjectId(input.listingId),
+  });
+  if (!listing) {
+    throw new Error("Listing not found.");
+  }
+
+  const seller = await db
+    .collection<{ id: string; name?: string }>("user")
+    .findOne({ id: listing.sellerId });
+
+  const now = new Date();
+  const doc: Omit<Order, "_id"> = {
+    buyerId: buyer.id,
+    sellerId: listing.sellerId,
+    listingId: listing._id.toHexString(),
+    amount: listing.price,
+    status: "pending",
+    paymentStatus: "unpaid",
+    shippingAddress: input.shippingAddress,
+    listingTitle: listing.title,
+    listingImage: listing.images[0],
+    sellerName: seller?.name,
+    timeline: [{ status: "pending", note: "Order placed by buyer.", at: now }],
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const result = await ordersCollection.insertOne(doc as Order);
+  return ordersCollection.findOne({ _id: result.insertedId });
+}
+
+export async function listMyOrders(buyerId: string) {
+  await ensureIndexes();
+  return ordersCollection.find({ buyerId }).sort({ createdAt: -1 }).toArray();
+}
+
+export async function findMyOrder(buyerId: string, orderId: string) {
+  if (!ObjectId.isValid(orderId)) {
+    throw new Error("Invalid order id.");
+  }
+  const order = await ordersCollection.findOne({
+    _id: new ObjectId(orderId),
+    buyerId,
+  });
+  if (!order) {
+    throw new Error("Order not found.");
+  }
+  return order;
+}
+
+/**
+ * Simulated payment confirmation. A real marketplace would replace this with a
+ * payment gateway webhook; keeping it buyer-scoped makes the order flow testable
+ * end to end without storing any payment credentials.
+ */
+export async function markOrderPaid(buyerId: string, orderId: string) {
+  const order = await findMyOrder(buyerId, orderId);
+  if (order.paymentStatus !== "unpaid" || order.status !== "pending") {
+    throw new Error("This order can no longer be paid.");
+  }
+
+  const now = new Date();
+  await ordersCollection.updateOne(
+    { _id: order._id, buyerId },
+    {
+      $set: { paymentStatus: "paid", status: "confirmed", updatedAt: now },
+      $push: {
+        timeline: {
+          status: "confirmed",
+          note: "Payment received. Order confirmed.",
+          at: now,
+        },
+      },
+    },
+  );
+
+  return ordersCollection.findOne({ _id: order._id });
+}
+
+/** Seller-side transition; only the seller who owns the order (or an admin) may ship it. */
+export async function markOrderShipped(user: AuthUser, orderId: string) {
+  if (!ObjectId.isValid(orderId)) {
+    throw new Error("Invalid order id.");
+  }
+
+  const order = await ordersCollection.findOne({ _id: new ObjectId(orderId) });
+  if (!order) {
+    throw new Error("Order not found.");
+  }
+  if (order.sellerId !== user.id && user.role !== "admin") {
+    throw new Error("You do not have access to this order.");
+  }
+  if (order.paymentStatus !== "paid" || order.status !== "confirmed") {
+    throw new Error("Only paid and confirmed orders can be shipped.");
+  }
+
+  const now = new Date();
+  await ordersCollection.updateOne(
+    { _id: order._id },
+    {
+      $set: { status: "shipped", updatedAt: now },
+      $push: {
+        timeline: {
+          status: "shipped",
+          note: "Seller shipped the item.",
+          at: now,
+        },
+      },
+    },
+  );
+
+  return ordersCollection.findOne({ _id: order._id });
+}
+
+export async function markOrderDelivered(buyerId: string, orderId: string) {
+  const order = await findMyOrder(buyerId, orderId);
+  if (order.status !== "shipped") {
+    throw new Error("Only shipped orders can be marked as delivered.");
+  }
+
+  const now = new Date();
+  await ordersCollection.updateOne(
+    { _id: order._id, buyerId },
+    {
+      $set: { status: "delivered", updatedAt: now },
+      $push: {
+        timeline: { status: "delivered", note: "Buyer confirmed delivery.", at: now },
+      },
+    },
+  );
+
+  return ordersCollection.findOne({ _id: order._id });
+}
+
+export async function getOrderSummary(buyerId: string) {
+  const [orders, wishlistCount, totalReviews, recentReviews] = await Promise.all([
+    listMyOrders(buyerId),
+    db.collection("wishlist").countDocuments({ userId: buyerId }),
+    reviewsCollection.countDocuments({ reviewerId: buyerId }),
+    reviewsCollection
+      .find({ reviewerId: buyerId })
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .toArray(),
+  ]);
+
+  const totalSpent = orders
+    .filter(
+      (order) =>
+        order.paymentStatus === "paid" &&
+        order.status !== "cancelled" &&
+        order.status !== "refunded",
+    )
+    .reduce((sum, order) => sum + order.amount, 0);
+
+  return {
+    totalOrders: orders.length,
+    totalSpent,
+    wishlistCount,
+    totalReviews,
+    recentOrders: orders.slice(0, 5),
+    recentReviews,
+  };
+}
+
+export async function getOrderReceipt(buyerId: string, orderId: string) {
+  const order = await findMyOrder(buyerId, orderId);
+  if (order.paymentStatus !== "paid") {
+    throw new Error("Receipts are only available for paid orders.");
+  }
+  return {
+    order,
+    receiptNumber: `BCK-${order._id.toHexString().slice(-8).toUpperCase()}`,
+    issuedAt: new Date(),
+  };
+}

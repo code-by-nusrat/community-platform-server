@@ -1,14 +1,49 @@
-
 import { ObjectId } from "mongodb";
-import { IListing } from "./listings.model.js";
 
+import { listingsCollection, type IListing, type ListingCondition } from "./listings.model.js";
 
-const loadAllListings = async(): Promise<IListing[]>=>{
-    return fakeListings;
-}
+type CreateListingInput = {
+  title: string;
+  description: string;
+  images: string[];
+  price: number;
+  categoryId: string;
+  condition: ListingCondition;
+  location: string;
+  sellerId: string;
+};
+
+const loadAllListings = async (): Promise<IListing[]> => {
+  return fakeListings;
+};
+
+const createListing = async (input: CreateListingInput): Promise<IListing> => {
+  const now = new Date();
+  const doc: Omit<IListing, "_id"> = {
+    title: input.title,
+    description: input.description,
+    images: input.images,
+    price: input.price,
+    categoryId: input.categoryId,
+    condition: input.condition,
+    location: input.location,
+    sellerId: input.sellerId,
+    status: "pending",
+    isFeatured: false,
+    views: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const result = await listingsCollection.insertOne(doc as IListing);
+  return { _id: result.insertedId, ...doc };
+};
+
 export default {
-    loadAllListings
-}
+  loadAllListings,
+  createListing,
+};
+
 
 const fakeListings: IListing[] = [
   {
