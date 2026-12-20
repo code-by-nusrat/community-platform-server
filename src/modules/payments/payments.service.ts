@@ -16,7 +16,7 @@ type CheckoutResult = {
 };
 
 function getStripe() {
-  const key = process.env.STRIPE_SECRET_KEY;
+  const key = process.env.STRIPE_SECRET_KEY || process.env.NEXT_SECRET_KEY;
   if (!key) return null;
   return new Stripe(key);
 }
