@@ -1,4 +1,4 @@
-import type { NextFunction, Request, Response } from "express";
+﻿import type { NextFunction, Request, Response } from "express";
 import jwt from "jsonwebtoken";
 
 export type AuthUser = {
@@ -27,6 +27,17 @@ function getJwtSecret() {
   return process.env.JWT_SECRET || process.env.BETTER_AUTH_SECRET;
 }
 
+function parseUser(payload: JwtPayload): AuthUser | null {
+  if (!payload.sub || !payload.email) return null;
+  return {
+    id: payload.sub,
+    email: payload.email,
+    name: payload.name,
+    role: payload.role ?? "user",
+    sellerStatus: payload.sellerStatus ?? "none",
+  };
+}
+
 export function requireAuth(req: Request, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
   if (!header?.startsWith("Bearer ")) {
@@ -45,20 +56,37 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
       issuer: process.env.JWT_ISSUER || process.env.BETTER_AUTH_URL || "http://localhost:3000",
     }) as JwtPayload;
 
-    if (!payload.sub || !payload.email) {
+    const user = parseUser(payload);
+    if (!user) {
       return res.status(401).json({ error: { message: "Invalid authentication token." } });
     }
 
-    req.authUser = {
-      id: payload.sub,
-      email: payload.email,
-      name: payload.name,
-      role: payload.role ?? "user",
-      sellerStatus: payload.sellerStatus ?? "none",
-    };
-
+    req.authUser = user;
     return next();
   } catch {
     return res.status(401).json({ error: { message: "Invalid or expired authentication token." } });
   }
+}
+
+/** Sets req.authUser when a valid Bearer token is present; otherwise continues anonymously. */
+export function optionalAuth(req: Request, _res: Response, next: NextFunction) {
+  const header = req.headers.authorization;
+  if (!header?.startsWith("Bearer ")) return next();
+
+  const token = header.slice("Bearer ".length).trim();
+  const secret = getJwtSecret();
+  if (!secret) return next();
+
+  try {
+    const payload = jwt.verify(token, secret, {
+      audience: process.env.JWT_AUDIENCE || "bechedaw-api",
+      issuer: process.env.JWT_ISSUER || process.env.BETTER_AUTH_URL || "http://localhost:3000",
+    }) as JwtPayload;
+    const user = parseUser(payload);
+    if (user) req.authUser = user;
+  } catch {
+    // Ignore invalid optional auth; protected routes still enforce requireAuth.
+  }
+
+  return next();
 }

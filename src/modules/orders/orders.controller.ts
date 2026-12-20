@@ -6,7 +6,9 @@ import {
   findMyOrder,
   getOrderReceipt,
   getOrderSummary,
+  getSellerSummary,
   listMyOrders,
+  listSellerSales,
   markOrderDelivered,
   markOrderPaid,
   markOrderShipped,
@@ -52,6 +54,24 @@ export async function listMyOrdersHandler(req: Request, res: Response) {
     return res.json({ orders });
   } catch (error) {
     return fail(res, error, "Could not load orders.");
+  }
+}
+
+export async function listSellerSalesHandler(req: Request, res: Response) {
+  try {
+    const orders = await listSellerSales(req.authUser!.id);
+    return res.json({ orders });
+  } catch (error) {
+    return fail(res, error, "Could not load sales.");
+  }
+}
+
+export async function getSellerSummaryHandler(req: Request, res: Response) {
+  try {
+    const summary = await getSellerSummary(req.authUser!.id);
+    return res.json({ summary });
+  } catch (error) {
+    return fail(res, error, "Could not load seller summary.");
   }
 }
 

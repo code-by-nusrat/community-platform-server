@@ -2,7 +2,7 @@ import { ObjectId } from "mongodb";
 
 import { db } from "../../config/db.js";
 import type { AuthUser } from "../../middleware/auth.js";
-import { notificationsCollection } from "../notifications/notifications.model.js";
+import { notifyAdmins, notifyUser } from "../notifications/notifications.service.js";
 import {
   sellerApplicationsCollection,
   type SellerApplication,
@@ -102,21 +102,30 @@ export async function reviewSellerApplication(params: {
     } as never,
   );
 
-  await notificationsCollection.insertOne({
-    _id: new ObjectId(),
-    userId: application.userId,
-    type: params.decision === "approved" ? "seller_application_approved" : "seller_application_rejected",
-    title:
-      params.decision === "approved"
-        ? "Seller application approved"
-        : "Seller application rejected",
-    message:
-      params.decision === "approved"
-        ? "Your seller application was approved. You can now access seller features."
-        : `Your seller application was rejected.${params.reviewNote ? ` Reason: ${params.reviewNote}` : ""}`,
-    readAt: null,
-    createdAt: now,
-  });
+  const applicantMessage =
+    params.decision === "approved"
+      ? "Your seller application was approved. You can now access seller features."
+      : `Your seller application was rejected.${params.reviewNote ? ` Reason: ${params.reviewNote}` : ""}`;
+
+  // Best effort: a failed notification must not fail the application review.
+  await Promise.all([
+    notifyUser({
+      userId: application.userId,
+      type: params.decision === "approved" ? "application" : "application",
+      title:
+        params.decision === "approved"
+          ? "Seller application approved"
+          : "Seller application rejected",
+      message: applicantMessage,
+      href: "/dashboard/seller",
+    }),
+    notifyAdmins({
+      type: "application",
+      title: `Seller application ${params.decision}`,
+      message: `${application.businessName} (${application.userName}) was ${params.decision} by ${params.reviewer.name ?? params.reviewer.email}.`,
+      href: "/admin/sellers",
+    }),
+  ]);
 
   return sellerApplicationsCollection.findOne({ _id });
 }

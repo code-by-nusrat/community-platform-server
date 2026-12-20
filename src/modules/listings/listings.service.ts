@@ -1,8 +1,15 @@
-import { ObjectId } from "mongodb";
+import { ObjectId, type Filter, type Sort } from "mongodb";
 
-import { listingsCollection, type IListing, type ListingCondition } from "./listings.model.js";
+import type { AuthUser } from "../../middleware/auth.js";
+import { ordersCollection } from "../orders/orders.model.js";
+import {
+  listingsCollection,
+  type IListing,
+  type ListingCondition,
+  type ListingStatus,
+} from "./listings.model.js";
 
-type CreateListingInput = {
+export type CreateListingInput = {
   title: string;
   description: string;
   images: string[];
@@ -10,24 +17,113 @@ type CreateListingInput = {
   categoryId: string;
   condition: ListingCondition;
   location: string;
-  sellerId: string;
 };
 
-const loadAllListings = async (): Promise<IListing[]> => {
-  return fakeListings;
+export type UpdateListingInput = Partial<CreateListingInput>;
+
+export type ListingQuery = {
+  search?: string;
+  categoryId?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  condition?: ListingCondition;
+  location?: string;
+  sort?: "newest" | "price_asc" | "price_desc" | "popular";
+  page?: number;
+  limit?: number;
+  status?: ListingStatus;
+  sellerId?: string;
+  featuredOnly?: boolean;
+  includeAllStatuses?: boolean;
 };
 
-const createListing = async (input: CreateListingInput): Promise<IListing> => {
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function toObjectId(id: string) {
+  if (!ObjectId.isValid(id)) throw new Error("Invalid listing id.");
+  return new ObjectId(id);
+}
+
+export async function queryListings(query: ListingQuery) {
+  const page = Math.max(1, query.page ?? 1);
+  const limit = Math.min(50, Math.max(1, query.limit ?? 12));
+  const filter: Filter<IListing> = {};
+
+  if (query.includeAllStatuses) {
+    if (query.status) filter.status = query.status;
+  } else {
+    filter.status = { $in: ["approved", "active"] };
+  }
+
+  if (query.sellerId) filter.sellerId = query.sellerId;
+  if (query.categoryId) filter.categoryId = query.categoryId;
+  if (query.condition) filter.condition = query.condition;
+  if (query.featuredOnly) filter.isFeatured = true;
+
+  if (query.location) {
+    filter.location = { $regex: escapeRegex(query.location), $options: "i" };
+  }
+
+  if (query.search) {
+    const regex = { $regex: escapeRegex(query.search), $options: "i" };
+    filter.$or = [{ title: regex }, { description: regex }];
+  }
+
+  if (query.minPrice !== undefined || query.maxPrice !== undefined) {
+    filter.price = {};
+    if (query.minPrice !== undefined) filter.price.$gte = query.minPrice;
+    if (query.maxPrice !== undefined) filter.price.$lte = query.maxPrice;
+  }
+
+  const sort: Sort =
+    query.sort === "price_asc"
+      ? { price: 1, createdAt: -1 }
+      : query.sort === "price_desc"
+        ? { price: -1, createdAt: -1 }
+        : query.sort === "popular"
+          ? { views: -1, createdAt: -1 }
+          : { createdAt: -1 };
+
+  const [items, total] = await Promise.all([
+    listingsCollection
+      .find(filter)
+      .sort(sort)
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .toArray(),
+    listingsCollection.countDocuments(filter),
+  ]);
+
+  return {
+    items,
+    meta: {
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  };
+}
+
+export async function getPublicListing(id: string) {
+  const _id = toObjectId(id);
+  const listing = await listingsCollection.findOne({
+    _id,
+    status: { $in: ["approved", "active", "sold"] },
+  });
+  if (!listing) throw new Error("Listing not found.");
+
+  await listingsCollection.updateOne({ _id }, { $inc: { views: 1 } });
+  return { ...listing, views: listing.views + 1 };
+}
+
+export async function createListing(sellerId: string, input: CreateListingInput) {
   const now = new Date();
   const doc: Omit<IListing, "_id"> = {
-    title: input.title,
-    description: input.description,
-    images: input.images,
-    price: input.price,
-    categoryId: input.categoryId,
-    condition: input.condition,
-    location: input.location,
-    sellerId: input.sellerId,
+    ...input,
+    sellerId,
     status: "pending",
     isFeatured: false,
     views: 0,
@@ -36,111 +132,69 @@ const createListing = async (input: CreateListingInput): Promise<IListing> => {
   };
 
   const result = await listingsCollection.insertOne(doc as IListing);
-  return { _id: result.insertedId, ...doc };
-};
+  return listingsCollection.findOne({ _id: result.insertedId });
+}
 
-export default {
-  loadAllListings,
-  createListing,
-};
+export async function listSellerListings(sellerId: string) {
+  return listingsCollection.find({ sellerId }).sort({ createdAt: -1 }).toArray();
+}
 
+export async function updateListing(sellerId: string, id: string, input: UpdateListingInput) {
+  const _id = toObjectId(id);
+  const listing = await listingsCollection.findOne({ _id, sellerId });
+  if (!listing) throw new Error("Listing not found.");
 
-const fakeListings: IListing[] = [
-  {
-    _id: new ObjectId("676a1b2c3d4e5f6071829301"),
-    title: "iPhone 13 Pro",
-    description: "Excellent condition, 128GB storage, battery health 90%.",
-    images: ["https://example.com/iphone.jpg"],
-    price: 55000,
-    categoryId: "676a1b2c3d4e5f6071829401",
-    condition: "like-new",
-    location: "Dhanmondi, Dhaka",
-    sellerId: "676a1b2c3d4e5f6071829501",
-    status: "active",
-    isFeatured: true,
-    views: 125,
-    createdAt: new Date("2026-12-10T10:00:00.000Z"),
-    updatedAt: new Date("2026-12-15T12:00:00.000Z")
-  },
-  {
-    _id: new ObjectId("676a1b2c3d4e5f6071829302"),
-    title: "Wooden Study Table",
-    description: "Strong wooden study table with drawers, perfect for students.",
-    images: ["https://example.com/study-table.jpg"],
-    price: 4500,
-    categoryId: "676a1b2c3d4e5f6071829402",
-    condition: "used",
-    location: "Mirpur, Dhaka",
-    sellerId: "676a1b2c3d4e5f6071829502",
-    status: "approved",
-    isFeatured: false,
-    views: 78,
-    createdAt: new Date("2026-12-11T09:00:00.000Z"),
-    updatedAt: new Date("2026-12-11T09:00:00.000Z")
-  },
-  {
-    _id: new ObjectId("676a1b2c3d4e5f6071829303"),
-    title: "Samsung Galaxy S24",
-    description: "Brand new Samsung Galaxy S24 with original accessories.",
-    images: ["https://example.com/samsung-s24.jpg"],
-    price: 85000,
-    categoryId: "676a1b2c3d4e5f6071829401",
-    condition: "new",
-    location: "Uttara, Dhaka",
-    sellerId: "676a1b2c3d4e5f6071829503",
-    status: "pending",
-    isFeatured: false,
-    views: 12,
-    createdAt: new Date("2026-12-12T08:00:00.000Z"),
-    updatedAt: new Date("2026-12-12T08:00:00.000Z")
-  },
-  {
-    _id: new ObjectId("676a1b2c3d4e5f6071829304"),
-    title: "Mountain Bicycle",
-    description: "21-speed mountain bicycle, recently serviced and ready to ride.",
-    images: ["https://example.com/bicycle.jpg"],
-    price: 12000,
-    categoryId: "676a1b2c3d4e5f6071829403",
-    condition: "used",
-    location: "Mohammadpur, Dhaka",
-    sellerId: "676a1b2c3d4e5f6071829504",
-    status: "active",
-    isFeatured: true,
-    views: 210,
-    createdAt: new Date("2026-12-08T11:00:00.000Z"),
-    updatedAt: new Date("2026-12-14T14:00:00.000Z")
-  },
-  {
-    _id: new ObjectId("676a1b2c3d4e5f6071829305"),
-    title: "Dell Latitude Laptop",
-    description: "Refurbished Dell Latitude, Core i5, 8GB RAM, 256GB SSD.",
-    images: ["https://example.com/dell-laptop.jpg"],
-    price: 28000,
-    categoryId: "676a1b2c3d4e5f6071829401",
-    condition: "refurbished",
-    location: "Banani, Dhaka",
-    sellerId: "676a1b2c3d4e5f6071829505",
-    status: "rejected",
-    isFeatured: false,
-    views: 45,
-    createdAt: new Date("2026-12-09T07:00:00.000Z"),
-    updatedAt: new Date("2026-12-13T10:00:00.000Z")
-  },
-  {
-    _id: new ObjectId("676a1b2c3d4e5f6071829306"),
-    title: "Office Chair",
-    description: "Comfortable ergonomic office chair with adjustable height.",
-    images: ["https://example.com/office-chair.jpg"],
-    price: 6500,
-    categoryId: "676a1b2c3d4e5f6071829402",
-    condition: "like-new",
-    location: "Gulshan, Dhaka",
-    sellerId: "676a1b2c3d4e5f6071829506",
-    status: "sold",
-    isFeatured: false,
-    views: 156,
-    createdAt: new Date("2026-12-05T06:00:00.000Z"),
-    updatedAt: new Date("2026-12-16T15:00:00.000Z")
+  // A listing that already sold or has active orders should not be rewritten destructively.
+  if (listing.status === "sold") {
+    throw new Error("Sold listings cannot be edited.");
   }
-];
 
+  await listingsCollection.updateOne(
+    { _id, sellerId },
+    { $set: { ...input, updatedAt: new Date() } },
+  );
+  return listingsCollection.findOne({ _id });
+}
+
+export async function deleteListing(sellerId: string, id: string) {
+  const _id = toObjectId(id);
+  const listing = await listingsCollection.findOne({ _id, sellerId });
+  if (!listing) throw new Error("Listing not found.");
+
+  const linkedOrders = await ordersCollection.countDocuments({ listingId: id });
+  if (linkedOrders > 0) {
+    throw new Error("This listing has orders and cannot be deleted. You can mark it as sold instead.");
+  }
+
+  await listingsCollection.deleteOne({ _id, sellerId });
+  return { deleted: true };
+}
+
+export async function adminListListings(query: ListingQuery) {
+  return queryListings({ ...query, includeAllStatuses: true });
+}
+
+export async function adminReviewListing(
+  id: string,
+  patch: { status?: ListingStatus; isFeatured?: boolean },
+) {
+  const _id = toObjectId(id);
+  const listing = await listingsCollection.findOne({ _id });
+  if (!listing) throw new Error("Listing not found.");
+
+  await listingsCollection.updateOne(
+    { _id },
+    { $set: { ...patch, updatedAt: new Date() } },
+  );
+  return listingsCollection.findOne({ _id });
+}
+
+export async function assertCanManageListing(user: AuthUser, id: string) {
+  const _id = toObjectId(id);
+  const listing = await listingsCollection.findOne({ _id });
+  if (!listing) throw new Error("Listing not found.");
+  if (user.role !== "admin" && listing.sellerId !== user.id) {
+    throw new Error("You do not have access to this listing.");
+  }
+  return listing;
+}

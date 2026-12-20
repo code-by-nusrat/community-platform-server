@@ -1,8 +1,9 @@
-import { ObjectId } from "mongodb";
+﻿import { ObjectId } from "mongodb";
 
 import { db } from "../../config/db.js";
 import type { AuthUser } from "../../middleware/auth.js";
 import { listingsCollection } from "../listings/listings.model.js";
+import { notifyUser } from "../notifications/notifications.service.js";
 import { reviewsCollection } from "../reviews/reviews.model.js";
 import { ordersCollection, type Order } from "./orders.model.js";
 
@@ -57,12 +58,44 @@ export async function createOrder(buyer: AuthUser, input: CreateOrderInput) {
   };
 
   const result = await ordersCollection.insertOne(doc as Order);
-  return ordersCollection.findOne({ _id: result.insertedId });
+  const created = await ordersCollection.findOne({ _id: result.insertedId });
+  await notifyUser({ userId: listing.sellerId, type: "order", title: "New order received", message: `A buyer placed an order for "${listing.title}".`, href: "/dashboard/seller/sales" }).catch(() => undefined);
+  return created;
 }
 
 export async function listMyOrders(buyerId: string) {
   await ensureIndexes();
   return ordersCollection.find({ buyerId }).sort({ createdAt: -1 }).toArray();
+}
+
+export async function listSellerSales(sellerId: string) {
+  await ensureIndexes();
+  return ordersCollection.find({ sellerId }).sort({ createdAt: -1 }).toArray();
+}
+
+export async function getSellerSummary(sellerId: string) {
+  await ensureIndexes();
+  const [sales, listings] = await Promise.all([
+    listSellerSales(sellerId),
+    (await import("../listings/listings.model.js")).listingsCollection
+      .find({ sellerId })
+      .toArray(),
+  ]);
+
+  const totalRevenue = sales
+    .filter((order) => order.paymentStatus === "paid" && order.status !== "cancelled" && order.status !== "refunded")
+    .reduce((sum, order) => sum + order.amount, 0);
+
+  return {
+    totalListings: listings.length,
+    activeListings: listings.filter((l) => l.status === "active" || l.status === "approved").length,
+    pendingListings: listings.filter((l) => l.status === "pending").length,
+    soldListings: listings.filter((l) => l.status === "sold").length,
+    totalOrdersReceived: sales.length,
+    totalSalesRevenue: totalRevenue,
+    pendingShipments: sales.filter((o) => o.status === "confirmed" && o.paymentStatus === "paid").length,
+    recentOrders: sales.slice(0, 5),
+  };
 }
 
 export async function findMyOrder(buyerId: string, orderId: string) {
@@ -205,3 +238,6 @@ export async function getOrderReceipt(buyerId: string, orderId: string) {
     issuedAt: new Date(),
   };
 }
+
+
+

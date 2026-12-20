@@ -7,7 +7,9 @@ import {
   getOrderHandler,
   getOrderReceiptHandler,
   getOrderSummaryHandler,
+  getSellerSummaryHandler,
   listMyOrdersHandler,
+  listSellerSalesHandler,
   markOrderDeliveredHandler,
   markOrderPaidHandler,
   markOrderShippedHandler,
@@ -18,6 +20,8 @@ export const ordersRouter = Router();
 ordersRouter.use(requireAuth);
 
 ordersRouter.get("/summary", getOrderSummaryHandler);
+ordersRouter.get("/seller-summary", requireApprovedSeller, getSellerSummaryHandler);
+ordersRouter.get("/sales", requireApprovedSeller, listSellerSalesHandler);
 ordersRouter.post("/", createOrderHandler);
 ordersRouter.get("/", listMyOrdersHandler);
 ordersRouter.get("/:id/receipt", getOrderReceiptHandler);

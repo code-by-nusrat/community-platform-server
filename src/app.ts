@@ -1,7 +1,8 @@
-import cors from "cors";
+﻿import cors from "cors";
 import express, { type Express, type Request, type Response } from "express";
 import helmet from "helmet";
 
+import { stripeWebhookHandler } from "./modules/payments/payments.controller.js";
 import router from "./routes/index.js";
 
 const app: Express = express();
@@ -13,6 +14,10 @@ app.use(
     credentials: true,
   }),
 );
+
+// Stripe webhook signature verification requires the raw request body.
+app.post("/api/v1/payments/webhook", express.raw({ type: "application/json" }), stripeWebhookHandler);
+
 app.use(express.json({ limit: "6mb" }));
 
 app.get("/", (_req: Request, res: Response) => {
