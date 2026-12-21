@@ -1,9 +1,12 @@
 ﻿import type { Request, Response } from "express";
 
 import {
+  adminDeleteListing,
   deleteAdminReview,
   getAdminAnalytics,
   getAdminOverview,
+  getAdminSellerDetails,
+  getAdminUserDetails,
   getUserOrdersAdmin,
   listAdminOrders,
   listAdminReviews,
@@ -29,7 +32,7 @@ export async function analyticsHandler(_req: Request, res: Response) {
   try { return res.json(await getAdminAnalytics()); } catch (e) { return fail(res, e, "Could not load analytics."); }
 }
 export async function usersHandler(req: Request, res: Response) {
-  try { return res.json(await listAdminUsers({ search: q(req.query.search), role: q(req.query.role), page: qNum(req.query.page), limit: qNum(req.query.limit) })); }
+  try { return res.json(await listAdminUsers({ search: q(req.query.search), role: q(req.query.role), sellerStatus: q(req.query.sellerStatus), page: qNum(req.query.page), limit: qNum(req.query.limit) })); }
   catch (e) { return fail(res, e, "Could not load users."); }
 }
 export async function updateUserHandler(req: Request, res: Response) {
@@ -43,9 +46,21 @@ export async function userOrdersHandler(req: Request, res: Response) {
   try { const id = typeof req.params.id === "string" ? req.params.id : ""; return res.json({ orders: await getUserOrdersAdmin(id) }); }
   catch (e) { return fail(res, e, "Could not load user orders."); }
 }
+export async function userDetailHandler(req: Request, res: Response) {
+  try { return res.json(await getAdminUserDetails(String(req.params.id ?? ""))); }
+  catch (e) { return fail(res, e, "Could not load user details."); }
+}
 export async function sellersHandler(req: Request, res: Response) {
   try { return res.json(await listAdminSellers({ search: q(req.query.search), status: q(req.query.status), page: qNum(req.query.page), limit: qNum(req.query.limit) })); }
   catch (e) { return fail(res, e, "Could not load sellers."); }
+}
+export async function sellerDetailHandler(req: Request, res: Response) {
+  try { return res.json(await getAdminSellerDetails(String(req.params.id ?? ""))); }
+  catch (e) { return fail(res, e, "Could not load seller details."); }
+}
+export async function deleteListingHandler(req: Request, res: Response) {
+  try { return res.json({ message: "Listing removed.", ...(await adminDeleteListing(String(req.params.id ?? ""))) }); }
+  catch (e) { return fail(res, e, "Could not remove listing."); }
 }
 export async function ordersHandler(req: Request, res: Response) {
   try { return res.json(await listAdminOrders({ search: q(req.query.search), status: q(req.query.status), paymentStatus: q(req.query.paymentStatus), from: q(req.query.from), to: q(req.query.to), page: qNum(req.query.page), limit: qNum(req.query.limit) })); }

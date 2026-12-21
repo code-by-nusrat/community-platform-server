@@ -18,6 +18,43 @@ export async function findMySellerApplication(userId: string) {
   return sellerApplicationsCollection.findOne({ userId }, { sort: { createdAt: -1 } });
 }
 
+export async function updateMySellerProfile(
+  user: AuthUser,
+  input: { businessName: string; businessDescription: string },
+) {
+  if (user.role !== "seller" || user.sellerStatus !== "approved") {
+    throw new Error("Only approved sellers can update seller profile details.");
+  }
+
+  const now = new Date();
+  await db.collection("user").updateOne(
+    { id: user.id } as never,
+    {
+      $set: {
+        businessName: input.businessName,
+        businessDescription: input.businessDescription,
+        updatedAt: now,
+      },
+    } as never,
+  );
+
+  await sellerApplicationsCollection.updateOne(
+    { userId: user.id, status: "approved" },
+    {
+      $set: {
+        businessName: input.businessName,
+        description: input.businessDescription,
+        updatedAt: now,
+      },
+    },
+  );
+
+  return {
+    businessName: input.businessName,
+    businessDescription: input.businessDescription,
+  };
+}
+
 export async function createSellerApplication(user: AuthUser, input: CreateSellerApplicationInput) {
   const existing = await sellerApplicationsCollection.findOne({
     userId: user.id,

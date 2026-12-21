@@ -34,6 +34,7 @@ export type ListingQuery = {
   status?: ListingStatus;
   sellerId?: string;
   featuredOnly?: boolean;
+  featured?: boolean;
   includeAllStatuses?: boolean;
 };
 
@@ -61,6 +62,7 @@ export async function queryListings(query: ListingQuery) {
   if (query.categoryId) filter.categoryId = query.categoryId;
   if (query.condition) filter.condition = query.condition;
   if (query.featuredOnly) filter.isFeatured = true;
+  else if (typeof query.featured === "boolean") filter.isFeatured = query.featured;
 
   if (query.location) {
     filter.location = { $regex: escapeRegex(query.location), $options: "i" };

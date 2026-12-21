@@ -31,6 +31,8 @@ export interface Order {
   listingTitle: string;
   listingImage?: string;
   sellerName?: string;
+  buyerName?: string;
+  buyerEmail?: string;
   timeline: OrderTimelineEntry[];
   createdAt: Date;
   updatedAt: Date;

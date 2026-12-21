@@ -1,7 +1,8 @@
 ﻿import { ObjectId } from "mongodb";
 
 import { db } from "../../config/db.js";
-import { ordersCollection } from "../orders/orders.model.js";
+import { listingsCollection } from "../listings/listings.model.js";
+import { ordersCollection, type Order } from "../orders/orders.model.js";
 import { notifyUser } from "../notifications/notifications.service.js";
 import { refundPaymentForOrder } from "../payments/payments.service.js";
 
@@ -11,6 +12,13 @@ function escapeRegex(value: string) {
 
 function pageMeta(total: number, page: number, limit: number) {
   return { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) };
+}
+
+/** Older accounts only have Mongo `_id`; newer Better Auth accounts have `id`. */
+function userLookup(userId: string) {
+  const or: Record<string, unknown>[] = [{ id: userId }];
+  if (ObjectId.isValid(userId)) or.push({ _id: new ObjectId(userId) });
+  return { $or: or };
 }
 
 export async function getAdminAnalytics() {
@@ -78,12 +86,17 @@ export async function getAdminAnalytics() {
   const sellerStatusMap = new Map(sellerCounts.map((s) => [String(s._id ?? "none"), Number(s.count ?? 0)]));
   const listingStatusMap = new Map(listingCounts.map((s) => [String(s._id ?? "unknown"), Number(s.count ?? 0)]));
 
+  const pendingSellers = sellerStatusMap.get("pending") ?? 0;
+  const approvedSellers = sellerStatusMap.get("approved") ?? 0;
+
   return {
     summary: {
       totalUsers: userCounts,
-      totalSellers: [...sellerStatusMap.values()].reduce((a, b) => a + b, 0),
-      pendingSellers: sellerStatusMap.get("pending") ?? 0,
-      approvedSellers: sellerStatusMap.get("approved") ?? 0,
+      totalSellers: pendingSellers + approvedSellers,
+      pendingSellers,
+      approvedSellers,
+      rejectedSellers: sellerStatusMap.get("rejected") ?? 0,
+      suspendedSellers: sellerStatusMap.get("suspended") ?? 0,
       totalListings: [...listingStatusMap.values()].reduce((a, b) => a + b, 0),
       activeListings: (listingStatusMap.get("active") ?? 0) + (listingStatusMap.get("approved") ?? 0),
       pendingListings: listingStatusMap.get("pending") ?? 0,
@@ -101,11 +114,20 @@ export async function getAdminAnalytics() {
   };
 }
 
-export async function listAdminUsers(query: { search?: string; role?: string; page?: number; limit?: number }) {
+export async function listAdminUsers(query: {
+  search?: string;
+  role?: string;
+  sellerStatus?: string;
+  page?: number;
+  limit?: number;
+}) {
   const page = Math.max(1, query.page ?? 1);
-  const limit = Math.min(50, Math.max(1, query.limit ?? 20));
+  const limit = Math.min(100, Math.max(1, query.limit ?? 20));
   const filter: Record<string, unknown> = {};
   if (query.role && ["user", "seller", "admin"].includes(query.role)) filter.role = query.role;
+  if (query.sellerStatus && ["none", "pending", "approved", "rejected", "suspended"].includes(query.sellerStatus)) {
+    filter.sellerStatus = query.sellerStatus;
+  }
   if (query.search) {
     const regex = { $regex: escapeRegex(query.search), $options: "i" };
     filter.$or = [{ name: regex }, { email: regex }];
@@ -155,25 +177,80 @@ function mapUser(u: Record<string, unknown>, orderMap?: Map<string, number>, lis
 
 export async function updateAdminUser(targetId: string, actorId: string, patch: { role?: string; sellerStatus?: string; isBanned?: boolean }) {
   const users = db.collection("user");
-  const target = await users.findOne({ id: targetId } as never);
+  const target = await users.findOne(userLookup(targetId) as never);
   if (!target) throw new Error("User not found.");
   if (targetId === actorId && patch.isBanned === true) throw new Error("You cannot ban your own admin account.");
+  if (targetId === actorId && patch.role && patch.role !== "admin") throw new Error("You cannot demote your own admin account.");
 
   const update: Record<string, unknown> = { updatedAt: new Date() };
   if (patch.role && ["user", "seller", "admin"].includes(patch.role)) update.role = patch.role;
   if (patch.sellerStatus && ["none", "pending", "approved", "rejected", "suspended"].includes(patch.sellerStatus)) update.sellerStatus = patch.sellerStatus;
   if (typeof patch.isBanned === "boolean") update.isBanned = patch.isBanned;
 
-  await users.updateOne({ id: targetId } as never, { $set: update } as never);
-  const updated = await users.findOne({ id: targetId } as never);
+  await users.updateOne(userLookup(targetId) as never, { $set: update } as never);
+  const updated = await users.findOne(userLookup(targetId) as never);
   return mapUser((updated ?? {}) as Record<string, unknown>);
 }
 
 export async function listAdminSellers(query: { search?: string; status?: string; page?: number; limit?: number }) {
-  return listAdminUsers({ ...query, role: "seller", search: query.search, page: query.page, limit: query.limit }).then((result) => {
-    const sellers = query.status ? result.users.filter((u) => u.sellerStatus === query.status) : result.users;
-    return { sellers, meta: result.meta };
-  });
+  const status = query.status && ["none", "pending", "approved", "rejected", "suspended"].includes(query.status)
+    ? query.status
+    : undefined;
+  return listAdminUsers({
+    search: query.search,
+    role: "seller",
+    sellerStatus: status,
+    page: query.page,
+    limit: query.limit,
+  }).then((result) => ({ sellers: result.users, meta: result.meta }));
+}
+
+export async function getAdminUserDetails(userId: string) {
+  const user = await db.collection("user").findOne(userLookup(userId) as never);
+  if (!user) throw new Error("User not found.");
+  const [orders, applications] = await Promise.all([
+    ordersCollection.find({ $or: [{ buyerId: userId }, { sellerId: userId }] }).sort({ createdAt: -1 }).limit(100).toArray(),
+    db.collection("sellerApplications").find({ userId }).sort({ createdAt: -1 }).limit(20).toArray(),
+  ]);
+  return {
+    user: mapUser(user as Record<string, unknown>),
+    orders: await attachOrderUserNames(orders),
+    applications,
+  };
+}
+
+export async function getAdminSellerDetails(userId: string) {
+  const user = await db.collection("user").findOne({ ...userLookup(userId), role: "seller" } as never);
+  if (!user) throw new Error("Seller not found.");
+  const [listings, sales, application] = await Promise.all([
+    listingsCollection.find({ sellerId: userId }).sort({ createdAt: -1 }).toArray(),
+    ordersCollection.find({ sellerId: userId }).sort({ createdAt: -1 }).limit(100).toArray(),
+    db.collection("sellerApplications").findOne({ userId }, { sort: { createdAt: -1 } }),
+  ]);
+  return {
+    user: mapUser(user as Record<string, unknown>),
+    listings,
+    sales: await attachOrderUserNames(sales),
+    application,
+  };
+}
+
+type AdminOrder = Order & { buyerName?: string };
+
+async function attachOrderUserNames(orders: Order[]): Promise<AdminOrder[]> {
+  const userIds = [...new Set(orders.flatMap((o) => [o.buyerId, o.sellerId]).filter(Boolean))];
+  if (userIds.length === 0) return orders;
+  const users = await db
+    .collection<{ id: string; name?: string }>("user")
+    .find({ id: { $in: userIds } } as never)
+    .project({ id: 1, name: 1, _id: 0 })
+    .toArray();
+  const names = new Map(users.map((u) => [u.id, u.name]));
+  return orders.map((order) => ({
+    ...order,
+    buyerName: names.get(order.buyerId),
+    sellerName: order.sellerName ?? names.get(order.sellerId),
+  }));
 }
 
 export async function listAdminOrders(query: { search?: string; status?: string; paymentStatus?: string; from?: string; to?: string; page?: number; limit?: number }) {
@@ -191,7 +268,26 @@ export async function listAdminOrders(query: { search?: string; status?: string;
   if (query.search) {
     const raw = query.search.trim();
     const regex = { $regex: escapeRegex(raw), $options: "i" };
-    const ors: Record<string, unknown>[] = [{ buyerId: regex }, { sellerId: regex }, { listingTitle: regex }, { sellerName: regex }, { listingId: regex }];
+    const ors: Record<string, unknown>[] = [
+      { buyerId: regex },
+      { sellerId: regex },
+      { listingTitle: regex },
+      { sellerName: regex },
+      { listingId: regex },
+    ];
+
+    // Resolve name/email search to user ids so "search by user" also works when
+    // the admin types a person's name or email instead of the opaque id.
+    const matchingUsers = await db
+      .collection<{ id?: string; _id: ObjectId }>("user")
+      .find({ $or: [{ name: regex }, { email: regex }] } as never)
+      .project({ id: 1, _id: 1 })
+      .limit(100)
+      .toArray();
+    const userIds = matchingUsers.map((u) => String(u.id ?? u._id)).filter(Boolean);
+    if (userIds.length) {
+      ors.push({ buyerId: { $in: userIds } }, { sellerId: { $in: userIds } });
+    }
     if (ObjectId.isValid(raw)) ors.push({ _id: new ObjectId(raw) });
     filter.$or = ors;
   }
@@ -199,7 +295,7 @@ export async function listAdminOrders(query: { search?: string; status?: string;
     ordersCollection.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
     ordersCollection.countDocuments(filter),
   ]);
-  return { orders: items, meta: pageMeta(total, page, limit) };
+  return { orders: await attachOrderUserNames(items), meta: pageMeta(total, page, limit) };
 }
 
 export async function refundAdminOrder(orderId: string) {
@@ -225,6 +321,28 @@ export async function refundAdminOrder(orderId: string) {
     href: `/dashboard/user/orders/${order._id.toHexString()}`,
   });
   return ordersCollection.findOne({ _id: order._id });
+}
+
+export async function adminDeleteListing(id: string) {
+  if (!ObjectId.isValid(id)) throw new Error("Invalid listing id.");
+  const _id = new ObjectId(id);
+  const listing = await listingsCollection.findOne({ _id });
+  if (!listing) throw new Error("Listing not found.");
+
+  const linkedOrders = await ordersCollection.countDocuments({ listingId: id });
+  if (linkedOrders > 0) {
+    throw new Error("This listing has orders and cannot be deleted because it is linked to order history.");
+  }
+
+  await listingsCollection.deleteOne({ _id });
+  await notifyUser({
+    userId: listing.sellerId,
+    type: "listing",
+    title: "Listing removed by admin",
+    message: `"${listing.title}" was removed from Bechedaw for moderation.`,
+    href: "/dashboard/seller/listings",
+  }).catch(() => undefined);
+  return { deleted: true };
 }
 
 export async function listAdminReviews() {
@@ -275,6 +393,8 @@ export async function getAdminOverview() {
   ]);
 
   const sellerMap = new Map(sellerAgg.map((s) => [String(s._id), Number(s.count ?? 0)]));
+  const pendingSellers = sellerMap.get("pending") ?? 0;
+  const approvedSellers = sellerMap.get("approved") ?? 0;
   const listingMap = new Map(listingAgg.map((s) => [String(s._id), Number(s.count ?? 0)]));
   const orderByStatus = Object.fromEntries(orderAgg.map((s) => [String(s._id), Number(s.count ?? 0)]));
   const u = (userAgg[0] ?? {}) as Record<string, unknown>;
@@ -292,7 +412,7 @@ export async function getAdminOverview() {
 
   return {
     users: { total: Number(u.total ?? 0), buyers: Number(u.buyers ?? 0), banned: Number(u.banned ?? 0) },
-    sellers: { total: [...sellerMap.values()].reduce((a, b) => a + b, 0), pending: sellerMap.get("pending") ?? 0, approved: sellerMap.get("approved") ?? 0, rejected: sellerMap.get("rejected") ?? 0 },
+    sellers: { total: pendingSellers + approvedSellers, pending: pendingSellers, approved: approvedSellers, rejected: sellerMap.get("rejected") ?? 0, suspended: sellerMap.get("suspended") ?? 0 },
     listings: { total: [...listingMap.values()].reduce((a, b) => a + b, 0), active: (listingMap.get("active") ?? 0) + (listingMap.get("approved") ?? 0), pending: listingMap.get("pending") ?? 0, sold: listingMap.get("sold") ?? 0, rejected: listingMap.get("rejected") ?? 0 },
     orders: { total: Object.values(orderByStatus).reduce((a, b) => a + b, 0), byStatus: orderByStatus },
     revenue: { total: Number((revenueAgg[0] as Record<string, unknown> | undefined)?.total ?? 0), paidPayments },

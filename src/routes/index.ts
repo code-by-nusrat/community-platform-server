@@ -1,7 +1,6 @@
-﻿import { Router } from "express";
+import { Router } from "express";
 
 import { adminRouter } from "../modules/admin/admin.route.js";
-import { assistantRouter } from "../modules/assistant/assistant.route.js";
 import { categoriesRouter } from "../modules/categories/categories.route.js";
 import { listingsRouter } from "../modules/listings/listings.route.js";
 import { notificationsRouter } from "../modules/notifications/notifications.route.js";
@@ -14,7 +13,6 @@ import { testimonialsRouter } from "../modules/testimonials/testimonials.route.j
 const router = Router();
 
 router.use("/admin", adminRouter);
-router.use("/assistant", assistantRouter);
 router.use("/categories", categoriesRouter);
 router.use("/listings", listingsRouter);
 router.use("/orders", ordersRouter);

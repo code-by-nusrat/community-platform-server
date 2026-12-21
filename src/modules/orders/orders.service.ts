@@ -52,6 +52,8 @@ export async function createOrder(buyer: AuthUser, input: CreateOrderInput) {
     listingTitle: listing.title,
     listingImage: listing.images[0],
     sellerName: seller?.name,
+    buyerName: buyer.name,
+    buyerEmail: buyer.email,
     timeline: [{ status: "pending", note: "Order placed by buyer.", at: now }],
     createdAt: now,
     updatedAt: now,
@@ -68,9 +70,25 @@ export async function listMyOrders(buyerId: string) {
   return ordersCollection.find({ buyerId }).sort({ createdAt: -1 }).toArray();
 }
 
+async function attachBuyerNames(orders: Order[]) {
+  const missingIds = [...new Set(orders.filter((o) => !o.buyerName).map((o) => o.buyerId).filter(Boolean))];
+  if (missingIds.length === 0) return orders;
+  const users = await db
+    .collection<{ id: string; name?: string; email?: string }>("user")
+    .find({ id: { $in: missingIds } } as never)
+    .project({ id: 1, name: 1, email: 1, _id: 0 })
+    .toArray();
+  const byId = new Map(users.map((u) => [u.id, u]));
+  return orders.map((order) => {
+    const u = byId.get(order.buyerId);
+    return u ? { ...order, buyerName: order.buyerName ?? u.name, buyerEmail: order.buyerEmail ?? u.email } : order;
+  });
+}
+
 export async function listSellerSales(sellerId: string) {
   await ensureIndexes();
-  return ordersCollection.find({ sellerId }).sort({ createdAt: -1 }).toArray();
+  const orders = await ordersCollection.find({ sellerId }).sort({ createdAt: -1 }).toArray();
+  return attachBuyerNames(orders);
 }
 
 export async function getSellerSummary(sellerId: string) {

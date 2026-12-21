@@ -41,6 +41,11 @@ function queryNum(value: unknown) {
   const num = Number(value);
   return Number.isFinite(num) ? num : undefined;
 }
+function querySort(value: unknown) {
+  return value === "price_asc" || value === "price_desc" || value === "popular" || value === "newest"
+    ? value
+    : "newest";
+}
 
 export async function getAllListings(req: Request, res: Response) {
   try {
@@ -66,7 +71,7 @@ export async function getAllListings(req: Request, res: Response) {
           : "newest",
       page: queryNum(req.query.page),
       limit: queryNum(req.query.limit),
-      featuredOnly: req.query.featured === "true",
+      featured: req.query.featured === "true" ? true : req.query.featured === "false" ? false : undefined,
     });
     return res.json({ data: result.items, meta: result.meta });
   } catch (error) {
@@ -136,9 +141,12 @@ export async function adminListListingsHandler(req: Request, res: Response) {
         req.query.status === "active"
           ? req.query.status
           : undefined,
+      categoryId: typeof req.query.categoryId === "string" ? req.query.categoryId : undefined,
+      sellerId: typeof req.query.sellerId === "string" ? req.query.sellerId : undefined,
+      featured: req.query.featured === "true" ? true : req.query.featured === "false" ? false : undefined,
       page: queryNum(req.query.page),
       limit: queryNum(req.query.limit),
-      sort: "newest",
+      sort: querySort(req.query.sort),
     });
     return res.json({ data: result.items, meta: result.meta });
   } catch (error) {

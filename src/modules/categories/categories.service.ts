@@ -12,7 +12,17 @@ export type CategoryInput = {
 
 export async function listCategories(activeOnly: boolean) {
   const filter = activeOnly ? { isActive: true } : {};
-  return categoriesCollection.find(filter).sort({ name: 1 }).toArray();
+  const [categories, counts] = await Promise.all([
+    categoriesCollection.find(filter).sort({ name: 1 }).toArray(),
+    listingsCollection.aggregate<{ _id: string; count: number }>([
+      { $group: { _id: "$categoryId", count: { $sum: 1 } } },
+    ]).toArray(),
+  ]);
+  const countMap = new Map(counts.map((c) => [String(c._id), Number(c.count ?? 0)]));
+  return categories.map((category) => ({
+    ...category,
+    listingCount: countMap.get(category._id.toHexString()) ?? 0,
+  }));
 }
 
 export async function createCategory(input: CategoryInput) {

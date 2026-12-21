@@ -7,6 +7,7 @@ import {
   findMySellerApplication,
   listSellerApplications,
   reviewSellerApplication,
+  updateMySellerProfile,
 } from "./sellerApplications.service.js";
 
 const createSchema = z.object({
@@ -18,6 +19,11 @@ const createSchema = z.object({
 const reviewSchema = z.object({
   decision: z.enum(["approved", "rejected"]),
   reviewNote: z.string().trim().max(1000).optional(),
+});
+
+const profileSchema = z.object({
+  businessName: z.string().trim().min(2).max(120),
+  businessDescription: z.string().trim().min(10).max(2000),
 });
 
 function validationMessage(error: ZodError) {
@@ -45,6 +51,21 @@ export async function createSellerApplicationHandler(req: Request, res: Response
 export async function getMySellerApplicationHandler(req: Request, res: Response) {
   const application = await findMySellerApplication(req.authUser!.id);
   return res.json({ application });
+}
+
+export async function updateMySellerProfileHandler(req: Request, res: Response) {
+  try {
+    const input = profileSchema.parse(req.body);
+    const profile = await updateMySellerProfile(req.authUser!, input);
+    return res.json({ message: "Seller profile updated.", profile });
+  } catch (error) {
+    if (error instanceof ZodError) {
+      return res.status(400).json({ error: { message: validationMessage(error) } });
+    }
+    const message = error instanceof Error ? error.message : "Could not update seller profile.";
+    const status = message.includes("Only approved sellers") ? 403 : 400;
+    return res.status(status).json({ error: { message } });
+  }
 }
 
 export async function listSellerApplicationsHandler(req: Request, res: Response) {
