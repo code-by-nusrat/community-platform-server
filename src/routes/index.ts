@@ -9,6 +9,7 @@ import { paymentsRouter } from "../modules/payments/payments.route.js";
 import { reviewsRouter } from "../modules/reviews/reviews.route.js";
 import { sellerApplicationsRouter } from "../modules/sellerApplications/sellerApplications.route.js";
 import { testimonialsRouter } from "../modules/testimonials/testimonials.route.js";
+import { assistantRouter } from "../modules/assistant/assistant.route.js";
 
 const router = Router();
 
@@ -21,5 +22,6 @@ router.use("/reviews", reviewsRouter);
 router.use("/seller-applications", sellerApplicationsRouter);
 router.use("/notifications", notificationsRouter);
 router.use("/testimonials", testimonialsRouter);
+router.use("/assistant",assistantRouter)
 
 export default router;
