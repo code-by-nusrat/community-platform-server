@@ -2,6 +2,7 @@ import { ObjectId } from "mongodb";
 
 import { db } from "../../config/db.js";
 import type { AuthUser } from "../../middleware/auth.js";
+import { sendUserEmail } from "../email/email.service.js";
 import { notifyAdmins, notifyUser } from "../notifications/notifications.service.js";
 import {
   sellerApplicationsCollection,
@@ -162,6 +163,15 @@ export async function reviewSellerApplication(params: {
       message: `${application.businessName} (${application.userName}) was ${params.decision} by ${params.reviewer.name ?? params.reviewer.email}.`,
       href: "/admin/sellers",
     }),
+    sendUserEmail({
+      userId: application.userId,
+      category: "seller_application",
+      subject: `Seller application ${params.decision}`,
+      greeting: application.userName,
+      lines: [applicantMessage],
+      ctaLabel: "Go to seller dashboard",
+      ctaHref: params.decision === "approved" ? "/dashboard/seller" : "/dashboard",
+    }).catch(() => false),
   ]);
 
   return sellerApplicationsCollection.findOne({ _id });

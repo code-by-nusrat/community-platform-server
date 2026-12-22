@@ -10,6 +10,7 @@ import {
   getAllListings,
   getListingHandler,
   getMyListingsHandler,
+  promoteListingHandler,
   updateListingHandler,
 } from "./listings.controller.js";
 
@@ -27,4 +28,5 @@ listingsRouter.patch(
 listingsRouter.get("/:id", getListingHandler);
 listingsRouter.post("/", requireAuth, requireApprovedSeller, createListingHandler);
 listingsRouter.patch("/:id", requireAuth, requireApprovedSeller, updateListingHandler);
+listingsRouter.patch("/:id/promote", requireAuth, promoteListingHandler);
 listingsRouter.delete("/:id", requireAuth, requireApprovedSeller, deleteListingHandler);

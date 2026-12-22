@@ -1,7 +1,10 @@
 import { ObjectId, type Filter, type Sort } from "mongodb";
 
+import { db } from "../../config/db.js";
 import type { AuthUser } from "../../middleware/auth.js";
+import { sendUserEmail } from "../email/email.service.js";
 import { ordersCollection } from "../orders/orders.model.js";
+import { notifyWishlistPriceDrops } from "../wishlist/wishlist.service.js";
 import {
   listingsCollection,
   type IListing,
@@ -81,12 +84,12 @@ export async function queryListings(query: ListingQuery) {
 
   const sort: Sort =
     query.sort === "price_asc"
-      ? { price: 1, createdAt: -1 }
+      ? { isFeatured: -1, price: 1, createdAt: -1 }
       : query.sort === "price_desc"
-        ? { price: -1, createdAt: -1 }
+        ? { isFeatured: -1, price: -1, createdAt: -1 }
         : query.sort === "popular"
-          ? { views: -1, createdAt: -1 }
-          : { createdAt: -1 };
+          ? { isFeatured: -1, views: -1, createdAt: -1 }
+          : { isFeatured: -1, createdAt: -1 };
 
   const [items, total] = await Promise.all([
     listingsCollection
@@ -155,6 +158,44 @@ export async function updateListing(sellerId: string, id: string, input: UpdateL
     { _id, sellerId },
     { $set: { ...input, updatedAt: new Date() } },
   );
+  const updated = await listingsCollection.findOne({ _id });
+
+  if (typeof input.price === "number" && input.price !== listing.price && updated) {
+    await notifyWishlistPriceDrops(updated, listing.price).catch(() => undefined);
+  }
+  return updated;
+}
+
+/**
+ * Seller promotion: toggles the featured flag on an approved/active listing.
+ * JWT roles can be stale, so the user's current seller status is re-checked in MongoDB.
+ */
+export async function promoteListing(user: AuthUser, id: string, isFeatured: boolean) {
+  const _id = toObjectId(id);
+  const listing = await listingsCollection.findOne({ _id });
+  if (!listing) throw new Error("Listing not found.");
+
+  const isAdmin = user.role === "admin";
+  if (!isAdmin) {
+    if (listing.sellerId !== user.id) throw new Error("You do not have access to this listing.");
+    const or: Record<string, unknown>[] = [{ id: user.id }];
+    if (ObjectId.isValid(user.id)) or.push({ _id: new ObjectId(user.id) });
+    const account = await db.collection<{ role?: string; sellerStatus?: string }>("user").findOne(
+      { $or: or } as never,
+    );
+    if (account?.role !== "seller" || account?.sellerStatus !== "approved") {
+      throw new Error("Only approved sellers can promote listings.");
+    }
+  }
+
+  if (isFeatured && !["approved", "active"].includes(listing.status)) {
+    throw new Error("Only approved listings can be promoted to featured.");
+  }
+
+  await listingsCollection.updateOne(
+    { _id },
+    { $set: { isFeatured, featuredAt: isFeatured ? new Date() : null, updatedAt: new Date() } },
+  );
   return listingsCollection.findOne({ _id });
 }
 
@@ -188,7 +229,30 @@ export async function adminReviewListing(
     { _id },
     { $set: { ...patch, updatedAt: new Date() } },
   );
-  return listingsCollection.findOne({ _id });
+  const updated = await listingsCollection.findOne({ _id });
+
+  if (patch.status && patch.status !== listing.status) {
+    await sendUserEmail({
+      userId: listing.sellerId,
+      category: "listing_approval",
+      subject:
+        patch.status === "approved" || patch.status === "active"
+          ? `Your listing "${listing.title}" was approved`
+          : `Listing status updated: ${listing.title}`,
+      lines: [
+        `Your listing "${listing.title}" is now "${patch.status}".`,
+        patch.status === "approved" || patch.status === "active"
+          ? "It is live on Bechedaw and visible to buyers. You can also promote it as a featured listing from your seller dashboard."
+          : patch.status === "rejected"
+            ? "Please review your listing details and resubmit if needed."
+            : "You can view the current status in your seller dashboard.",
+      ],
+      ctaLabel: "Manage listings",
+      ctaHref: "/dashboard/seller/listings",
+    }).catch(() => false);
+  }
+
+  return updated;
 }
 
 export async function assertCanManageListing(user: AuthUser, id: string) {

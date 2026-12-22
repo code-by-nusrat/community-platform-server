@@ -2,6 +2,7 @@
 
 import { db } from "../../config/db.js";
 import type { AuthUser } from "../../middleware/auth.js";
+import { sendUserEmail } from "../email/email.service.js";
 import { listingsCollection } from "../listings/listings.model.js";
 import { notifyUser } from "../notifications/notifications.service.js";
 import { reviewsCollection } from "../reviews/reviews.model.js";
@@ -61,7 +62,34 @@ export async function createOrder(buyer: AuthUser, input: CreateOrderInput) {
 
   const result = await ordersCollection.insertOne(doc as Order);
   const created = await ordersCollection.findOne({ _id: result.insertedId });
-  await notifyUser({ userId: listing.sellerId, type: "order", title: "New order received", message: `A buyer placed an order for "${listing.title}".`, href: "/dashboard/seller/sales" }).catch(() => undefined);
+  await Promise.all([
+    notifyUser({ userId: listing.sellerId, type: "order", title: "New order received", message: `A buyer placed an order for "${listing.title}".`, href: "/dashboard/seller/sales" }).catch(() => undefined),
+    sendUserEmail({
+      userId: buyer.id,
+      category: "order_confirmation",
+      subject: `Order received for ${listing.title}`,
+      greeting: buyer.name,
+      lines: [
+        `Your order for "${listing.title}" has been placed.`,
+        `Amount: BDT ${listing.price.toLocaleString("en-BD")}.`,
+        "Complete your payment to confirm the order. Once paid, your PDF receipt will be available in your orders.",
+      ],
+      ctaLabel: "View order",
+      ctaHref: `/dashboard/user/orders/${result.insertedId.toHexString()}`,
+    }).catch(() => false),
+    sendUserEmail({
+      userId: listing.sellerId,
+      category: "order_confirmation",
+      subject: `New order for ${listing.title}`,
+      lines: [
+        `A buyer placed an order for "${listing.title}".`,
+        `Amount: BDT ${listing.price.toLocaleString("en-BD")}.`,
+        "The order is awaiting payment before shipment.",
+      ],
+      ctaLabel: "View sales",
+      ctaHref: "/dashboard/seller/sales",
+    }).catch(() => false),
+  ]);
   return created;
 }
 

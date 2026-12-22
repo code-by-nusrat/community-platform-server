@@ -13,6 +13,7 @@ import {
   markOrderPaid,
   markOrderShipped,
 } from "./orders.service.js";
+import { getInvoiceMetadata, streamOrderInvoicePdf } from "./invoice.service.js";
 
 const createSchema = z.object({
   listingId: z.string().trim().min(1),
@@ -136,5 +137,25 @@ export async function getOrderReceiptHandler(req: Request, res: Response) {
     return res.json({ receipt });
   } catch (error) {
     return fail(res, error, "Could not create the receipt.");
+  }
+}
+
+export async function getOrderInvoicePdfHandler(req: Request, res: Response) {
+  try {
+    const id = idFromParams(req);
+    if (!id) return res.status(400).json({ error: { message: "Invalid order id." } });
+    await streamOrderInvoicePdf(req.authUser!.id, id, res);
+  } catch (error) {
+    return fail(res, error, "Could not generate the PDF invoice.");
+  }
+}
+
+export async function getOrderInvoiceMetaHandler(req: Request, res: Response) {
+  try {
+    const id = idFromParams(req);
+    if (!id) return res.status(400).json({ error: { message: "Invalid order id." } });
+    return res.json({ invoice: await getInvoiceMetadata(req.authUser!.id, id) });
+  } catch (error) {
+    return fail(res, error, "Could not load invoice details.");
   }
 }

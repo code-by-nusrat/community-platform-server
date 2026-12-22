@@ -3,6 +3,7 @@ import Stripe from "stripe";
 
 import { db } from "../../config/db.js";
 import type { AuthUser } from "../../middleware/auth.js";
+import { sendUserEmail } from "../email/email.service.js";
 import { notifyUser } from "../notifications/notifications.service.js";
 import { ordersCollection, type Order } from "../orders/orders.model.js";
 import { ensurePaymentIndexes, paymentsCollection, type Payment } from "./payments.model.js";
@@ -50,13 +51,14 @@ async function markOrderPaidInternal(order: Order, note: string) {
 }
 
 async function notifyPaymentSuccess(order: Order, transactionId: string) {
+  const receiptUrl = `/dashboard/user/orders/${toHex(order._id)}`;
   await Promise.all([
     notifyUser({
       userId: order.buyerId,
       type: "payment",
       title: "Payment confirmed",
       message: `Payment for "${order.listingTitle}" was successful. Transaction: ${transactionId}.`,
-      href: `/dashboard/user/orders/${toHex(order._id)}`,
+      href: receiptUrl,
     }),
     notifyUser({
       userId: order.sellerId,
@@ -65,6 +67,29 @@ async function notifyPaymentSuccess(order: Order, transactionId: string) {
       message: `A buyer paid for "${order.listingTitle}". Please prepare it for shipment.`,
       href: "/dashboard/seller/sales",
     }),
+    sendUserEmail({
+      userId: order.buyerId,
+      category: "payment_success",
+      subject: `Payment confirmed for ${order.listingTitle}`,
+      lines: [
+        `Your payment of BDT ${order.amount.toLocaleString("en-BD")} for "${order.listingTitle}" was successful.`,
+        `Transaction reference: ${transactionId}.`,
+        "You can download your PDF invoice/receipt from your order details at any time.",
+      ],
+      ctaLabel: "Download PDF receipt",
+      ctaHref: receiptUrl,
+    }).catch(() => false),
+    sendUserEmail({
+      userId: order.sellerId,
+      category: "payment_success",
+      subject: `Order paid: ${order.listingTitle}`,
+      lines: [
+        `A buyer completed payment of BDT ${order.amount.toLocaleString("en-BD")} for "${order.listingTitle}".`,
+        `Transaction reference: ${transactionId}. Please prepare the item for shipment.`,
+      ],
+      ctaLabel: "View sales",
+      ctaHref: "/dashboard/seller/sales",
+    }).catch(() => false),
   ]);
 }
 
@@ -141,8 +166,8 @@ export async function createCheckout(buyer: AuthUser, orderId: string): Promise<
 
   const session = await stripe.checkout.sessions.create({
     mode: "payment",
-    success_url: `${clientOrigin()}/dashboard/user/orders/${toHex(order._id)}?payment=success&session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${clientOrigin()}/dashboard/user/orders/${toHex(order._id)}?payment=cancelled`,
+    success_url: `${clientOrigin()}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${clientOrigin()}/payment/success?payment=cancelled`,
     customer_email: buyer.email,
     client_reference_id: toHex(order._id),
     metadata: {

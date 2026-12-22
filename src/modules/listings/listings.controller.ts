@@ -8,6 +8,7 @@ import {
   deleteListing,
   getPublicListing,
   listSellerListings,
+  promoteListing,
   queryListings,
   updateListing,
 } from "./listings.service.js";
@@ -116,6 +117,19 @@ export async function updateListingHandler(req: Request, res: Response) {
     return res.json({ data: listing, message: "Listing updated." });
   } catch (error) {
     return fail(res, error, "Could not update listing.");
+  }
+}
+
+export async function promoteListingHandler(req: Request, res: Response) {
+  try {
+    const isFeatured = req.body?.isFeatured === true;
+    const listing = await promoteListing(req.authUser!, String(req.params.id ?? ""), isFeatured);
+    return res.json({
+      data: listing,
+      message: isFeatured ? "Listing promoted to featured." : "Featured promotion removed.",
+    });
+  } catch (error) {
+    return fail(res, error, "Could not update featured status.");
   }
 }
 
