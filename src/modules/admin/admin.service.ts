@@ -25,7 +25,6 @@ export async function getAdminAnalytics() {
   const users = db.collection("user");
   const listings = db.collection("listings");
   const applications = db.collection("sellerApplications");
-  const categories = db.collection("categories");
 
   const [userCounts, sellerCounts, listingCounts, orderCounts, revenueAgg, pendingApplications, monthlyOrders, monthlyRevenue, monthlyListings, listingStatuses, popularCategories, approvalTrends] = await Promise.all([
     users.countDocuments({}),
@@ -138,7 +137,7 @@ export async function listAdminUsers(query: {
     users.countDocuments(filter),
   ]);
 
-  const ids = items.map((u) => String((u as { id?: string }).id ?? "")).filter(Boolean);
+  const ids = items.map((u) => String((u as { id?: string }).id ?? u._id ?? "")).filter(Boolean);
   const [orderAgg, listingAgg, spentAgg] = await Promise.all([
     ordersCollection.aggregate([{ $match: { buyerId: { $in: ids } } }, { $group: { _id: "$buyerId", count: { $sum: 1 } } }]).toArray(),
     db.collection("listings").aggregate([{ $match: { sellerId: { $in: ids } } }, { $group: { _id: "$sellerId", count: { $sum: 1 } } }]).toArray(),
@@ -240,19 +239,23 @@ type AdminOrder = Order & { buyerName?: string };
 async function attachOrderUserNames(orders: Order[]): Promise<AdminOrder[]> {
   const userIds = [...new Set(orders.flatMap((o) => [o.buyerId, o.sellerId]).filter(Boolean))];
   if (userIds.length === 0) return orders;
+  const objectIds = userIds.filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
   const users = await db
-    .collection<{ id: string; name?: string }>("user")
-    .find({ id: { $in: userIds } } as never)
-    .project({ id: 1, name: 1, _id: 0 })
+    .collection("user")
+    .find({ $or: [{ id: { $in: userIds } }, { _id: { $in: objectIds } }] })
+    .project<{ _id: ObjectId; id?: string; name?: string }>({ id: 1, name: 1 })
     .toArray();
-  const names = new Map(users.map((u) => [u.id, u.name]));
+  const names = new Map<string, string | undefined>();
+  for (const user of users) {
+    names.set(String(user._id), user.name);
+    if (user.id) names.set(user.id, user.name);
+  }
   return orders.map((order) => ({
     ...order,
     buyerName: names.get(order.buyerId),
     sellerName: order.sellerName ?? names.get(order.sellerId),
   }));
 }
-
 export async function listAdminOrders(query: { search?: string; status?: string; paymentStatus?: string; from?: string; to?: string; page?: number; limit?: number }) {
   const page = Math.max(1, query.page ?? 1);
   const limit = Math.min(100, Math.max(1, query.limit ?? 20));
@@ -349,7 +352,18 @@ export async function listAdminReviews() {
   const reviews = await db.collection("reviews").aggregate([
     { $sort: { createdAt: -1 } },
     { $limit: 500 },
-    { $lookup: { from: "user", localField: "reviewerId", foreignField: "id", as: "reviewer" } },
+    { $lookup: {
+      from: "user",
+      let: { reviewerId: "$reviewerId" },
+      pipeline: [
+        { $match: { $expr: { $or: [
+          { $eq: ["$id", "$$reviewerId"] },
+          { $eq: [{ $toString: "$_id" }, "$$reviewerId"] },
+        ] } } },
+        { $project: { name: 1, image: 1 } },
+      ],
+      as: "reviewer",
+    } },
     { $addFields: { listingObjectId: { $convert: { input: "$listingId", to: "objectId", onError: null, onNull: null } } } },
     { $lookup: { from: "listings", localField: "listingObjectId", foreignField: "_id", as: "listing" } },
     { $project: {
