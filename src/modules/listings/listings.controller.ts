@@ -33,48 +33,71 @@ function fail(res: Response, error: unknown, fallback = "Request failed.") {
     return res.status(400).json({ error: { message: error.issues[0]?.message ?? "Invalid listing." } });
   }
   const message = error instanceof Error ? error.message : fallback;
-  const status = message.includes("not found") ? 404 : message.includes("Invalid") ? 400 : 409;
-  return res.status(status).json({ error: { message } });
+  const status = message.includes("not found") ? 404 : message.includes("Invalid") ? 400 : message.includes("access") ? 403 : 409;
+  const known = status < 500;
+  if (!known) console.error("[listings]", message);
+  return res.status(status).json({ error: { message: known ? message : fallback } });
 }
 
-function queryNum(value: unknown) {
-  if (typeof value !== "string" || value.trim() === "") return undefined;
-  const num = Number(value);
-  return Number.isFinite(num) ? num : undefined;
+function parseString(value: unknown) {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
-function querySort(value: unknown) {
-  return value === "price_asc" || value === "price_desc" || value === "popular" || value === "newest"
-    ? value
-    : "newest";
+
+function parsePositiveNumber(name: string, value: unknown, options?: { integer?: boolean; min?: number; max?: number }) {
+  const raw = parseString(value);
+  if (raw === undefined) return undefined;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || (options?.integer && !Number.isInteger(num)) || num < (options?.min ?? 0) || (options?.max !== undefined && num > options.max)) {
+    throw new Error(`Invalid ${name}.`);
+  }
+  return num;
+}
+
+function parseSort(value: unknown) {
+  const raw = parseString(value);
+  if (raw === undefined) return "newest" as const;
+  if (raw === "price_asc" || raw === "price_desc" || raw === "popular" || raw === "newest") return raw;
+  throw new Error("Invalid sort value.");
+}
+
+function parseCondition(value: unknown) {
+  const raw = parseString(value);
+  if (raw === undefined) return undefined;
+  if (raw === "new" || raw === "like-new" || raw === "used" || raw === "refurbished") return raw;
+  throw new Error("Invalid condition.");
 }
 
 export async function getAllListings(req: Request, res: Response) {
   try {
+    const minPrice = parsePositiveNumber("minPrice", req.query.minPrice, { min: 0 });
+    const maxPrice = parsePositiveNumber("maxPrice", req.query.maxPrice, { min: 0 });
+    if (minPrice !== undefined && maxPrice !== undefined && minPrice > maxPrice) {
+      return res.status(400).json({ error: { message: "minPrice cannot be greater than maxPrice." } });
+    }
+
+    const page = parsePositiveNumber("page", req.query.page, { integer: true, min: 1 });
+    const limit = parsePositiveNumber("limit", req.query.limit, { integer: true, min: 1, max: 50 });
     const result = await queryListings({
-      search: typeof req.query.search === "string" ? req.query.search : undefined,
-      categoryId: typeof req.query.categoryId === "string" ? req.query.categoryId : undefined,
-      minPrice: queryNum(req.query.minPrice),
-      maxPrice: queryNum(req.query.maxPrice),
-      condition:
-        req.query.condition === "new" ||
-        req.query.condition === "like-new" ||
-        req.query.condition === "used" ||
-        req.query.condition === "refurbished"
-          ? req.query.condition
-          : undefined,
-      location: typeof req.query.location === "string" ? req.query.location : undefined,
-      sort:
-        req.query.sort === "price_asc" ||
-        req.query.sort === "price_desc" ||
-        req.query.sort === "popular" ||
-        req.query.sort === "newest"
-          ? req.query.sort
-          : "newest",
-      page: queryNum(req.query.page),
-      limit: queryNum(req.query.limit),
+      search: parseString(req.query.search),
+      categoryId: parseString(req.query.categoryId),
+      minPrice,
+      maxPrice,
+      condition: parseCondition(req.query.condition),
+      location: parseString(req.query.location),
+      sort: parseSort(req.query.sort),
+      page,
+      limit,
       featured: req.query.featured === "true" ? true : req.query.featured === "false" ? false : undefined,
     });
-    return res.json({ data: result.items, meta: result.meta });
+    return res.json({
+      data: result.items,
+      meta: {
+        ...result.meta,
+        currentPage: result.meta.page,
+        totalItems: result.meta.total,
+        totalPages: result.meta.totalPages,
+      },
+    });
   } catch (error) {
     return fail(res, error, "Could not load listings.");
   }
@@ -83,7 +106,8 @@ export async function getAllListings(req: Request, res: Response) {
 export async function getListingHandler(req: Request, res: Response) {
   try {
     const id = typeof req.params.id === "string" ? req.params.id : "";
-    const listing = await getPublicListing(id);
+    const viewerKey = req.authUser?.id || req.ip || req.socket.remoteAddress || "anonymous";
+    const listing = await getPublicListing(id, viewerKey);
     return res.json({ data: listing });
   } catch (error) {
     return fail(res, error, "Could not load the listing.");
@@ -146,7 +170,7 @@ export async function deleteListingHandler(req: Request, res: Response) {
 export async function adminListListingsHandler(req: Request, res: Response) {
   try {
     const result = await adminListListings({
-      search: typeof req.query.search === "string" ? req.query.search : undefined,
+      search: parseString(req.query.search),
       status:
         req.query.status === "pending" ||
         req.query.status === "approved" ||
@@ -155,12 +179,12 @@ export async function adminListListingsHandler(req: Request, res: Response) {
         req.query.status === "active"
           ? req.query.status
           : undefined,
-      categoryId: typeof req.query.categoryId === "string" ? req.query.categoryId : undefined,
-      sellerId: typeof req.query.sellerId === "string" ? req.query.sellerId : undefined,
+      categoryId: parseString(req.query.categoryId),
+      sellerId: parseString(req.query.sellerId),
       featured: req.query.featured === "true" ? true : req.query.featured === "false" ? false : undefined,
-      page: queryNum(req.query.page),
-      limit: queryNum(req.query.limit),
-      sort: querySort(req.query.sort),
+      page: parsePositiveNumber("page", req.query.page, { integer: true, min: 1 }),
+      limit: parsePositiveNumber("limit", req.query.limit, { integer: true, min: 1, max: 50 }),
+      sort: parseSort(req.query.sort),
     });
     return res.json({ data: result.items, meta: result.meta });
   } catch (error) {

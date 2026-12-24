@@ -13,7 +13,15 @@ import {
 const createSchema = z.object({
   businessName: z.string().trim().min(2).max(120),
   description: z.string().trim().min(10).max(2000),
-  documentUrl: z.string().trim().min(1).max(5_000_000),
+  documentUrl: z
+    .string()
+    .trim()
+    .min(1)
+    .max(300_000)
+    .refine(
+      (value) => /^https?:\/\/.+/i.test(value) || /^data:(image\/(png|jpe?g|webp|gif)|application\/pdf);base64,[a-z0-9+/=\s]+$/i.test(value),
+      "Document must be a valid URL or an uploaded image/PDF file.",
+    ),
 });
 
 const reviewSchema = z.object({

@@ -5,7 +5,8 @@ import { addToWishlist, listWishlist, removeFromWishlist } from "./wishlist.serv
 function fail(res: Response, error: unknown, fallback: string) {
   const message = error instanceof Error ? error.message : fallback;
   const status = message.includes("not found") ? 404 : message.includes("Invalid") ? 400 : 500;
-  return res.status(status).json({ error: { message } });
+  if (status >= 500) console.error("[wishlist]", message);
+  return res.status(status).json({ error: { message: status >= 500 ? fallback : message } });
 }
 
 export async function getWishlistHandler(req: Request, res: Response) {

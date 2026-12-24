@@ -1,4 +1,4 @@
-﻿import { ObjectId } from "mongodb";
+import { ObjectId } from "mongodb";
 
 import { db } from "../../config/db.js";
 import { listingsCollection } from "../listings/listings.model.js";
@@ -368,7 +368,7 @@ export async function listAdminReviews() {
     { $lookup: { from: "listings", localField: "listingObjectId", foreignField: "_id", as: "listing" } },
     { $project: {
       _id: 1, orderId: 1, reviewerId: 1, sellerId: 1, listingId: 1, rating: 1, comment: 1, createdAt: 1,
-      reviewerName: { $ifNull: [{ $first: "$reviewer.name" }, "Buyer"] },
+      reviewerName: { $ifNull: [{ $first: "$reviewer.name" }, "User"] },
       reviewerImage: { $first: "$reviewer.image" },
       listingTitle: { $ifNull: [{ $first: "$listing.title" }, "Listing"] },
     } },

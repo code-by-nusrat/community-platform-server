@@ -15,9 +15,17 @@ type CreateSellerApplicationInput = {
   documentUrl: string;
 };
 
+// Better Auth keeps the user id in `_id`; some older documents also have `id`.
+function userFilter(userId: string) {
+  return ObjectId.isValid(userId)
+    ? { $or: [{ _id: new ObjectId(userId) }, { id: userId }] }
+    : { id: userId };
+}
+
 export async function findMySellerApplication(userId: string) {
   return sellerApplicationsCollection.findOne({ userId }, { sort: { createdAt: -1 } });
 }
+
 
 export async function updateMySellerProfile(
   user: AuthUser,
@@ -28,33 +36,39 @@ export async function updateMySellerProfile(
   }
 
   const now = new Date();
-  await db.collection("user").updateOne(
-    { id: user.id } as never,
+
+  const userUpdate = await db.collection("user").updateOne(
+    userFilter(user.id) as never,
     {
       $set: {
-        businessName: input.businessName,
-        businessDescription: input.businessDescription,
+        businessName: input.businessName.trim(),
+        businessDescription: input.businessDescription.trim(),
         updatedAt: now,
       },
     } as never,
   );
 
+  if (userUpdate.matchedCount !== 1) {
+    throw new Error("Your account was not found. Nothing was saved.");
+  }
+
   await sellerApplicationsCollection.updateOne(
     { userId: user.id, status: "approved" },
     {
       $set: {
-        businessName: input.businessName,
-        description: input.businessDescription,
+        businessName: input.businessName.trim(),
+        description: input.businessDescription.trim(),
         updatedAt: now,
       },
     },
   );
 
   return {
-    businessName: input.businessName,
-    businessDescription: input.businessDescription,
+    businessName: input.businessName.trim(),
+    businessDescription: input.businessDescription.trim(),
   };
 }
+
 
 export async function createSellerApplication(user: AuthUser, input: CreateSellerApplicationInput) {
   const existing = await sellerApplicationsCollection.findOne({
@@ -87,7 +101,7 @@ export async function createSellerApplication(user: AuthUser, input: CreateSelle
 
   // If a previously registered seller account is still pending, keep status aligned.
   await db.collection("user").updateOne(
-    { id: user.id, role: "seller", sellerStatus: { $ne: "approved" } } as never,
+    { ...userFilter(user.id), role: "seller", sellerStatus: { $ne: "approved" } } as never,
     { $set: { sellerStatus: "pending", updatedAt: now } } as never,
   );
 
@@ -106,17 +120,60 @@ export async function reviewSellerApplication(params: {
   reviewNote?: string;
 }) {
   const _id = new ObjectId(params.applicationId);
+
   const application = await sellerApplicationsCollection.findOne({ _id });
+
   if (!application) {
     throw new Error("Seller application not found.");
   }
+
   if (application.status !== "pending") {
     throw new Error("Only pending applications can be reviewed.");
   }
 
   const now = new Date();
+
+  // Find the actual Better Auth user account.
+  const userUpdate = await db.collection("user").updateOne(
+    userFilter(application.userId) as never,
+    {
+      $set: {
+        role: params.decision === "approved" ? "seller" : "user",
+        sellerStatus: params.decision === "approved" ? "approved" : "rejected",
+        updatedAt: now,
+      },
+    } as never,
+  );
+
+  if (userUpdate.matchedCount !== 1) {
+    console.error("[SELLER REVIEW] User account not found:", {
+      applicationId: application._id.toString(),
+      applicationUserId: application.userId,
+    });
+
+    throw new Error("Applicant account not found. Seller application was not reviewed.");
+  }
+
+  const updatedUser = await db.collection("user").findOne(
+    userFilter(application.userId) as never,
+  );
+
+  console.log("[SELLER REVIEW] Account updated:", {
+    userId: application.userId,
+    role: updatedUser?.role,
+    sellerStatus: updatedUser?.sellerStatus,
+  });
+
+  if (
+    updatedUser?.role !== (params.decision === "approved" ? "seller" : "user") ||
+    updatedUser?.sellerStatus !==
+      (params.decision === "approved" ? "approved" : "rejected")
+  ) {
+    throw new Error("Seller account update could not be verified.");
+  }
+
   await sellerApplicationsCollection.updateOne(
-    { _id },
+    { _id, status: "pending" },
     {
       $set: {
         status: params.decision,
@@ -128,28 +185,15 @@ export async function reviewSellerApplication(params: {
     },
   );
 
-  // Update Better Auth user record (Better Auth stores id as string field "id").
-  await db.collection("user").updateOne(
-    { id: application.userId } as never,
-    {
-      $set: {
-        role: params.decision === "approved" ? "seller" : "user",
-        sellerStatus: params.decision === "approved" ? "approved" : "rejected",
-        updatedAt: now,
-      },
-    } as never,
-  );
-
   const applicantMessage =
     params.decision === "approved"
       ? "Your seller application was approved. You can now access seller features."
       : `Your seller application was rejected.${params.reviewNote ? ` Reason: ${params.reviewNote}` : ""}`;
 
-  // Best effort: a failed notification must not fail the application review.
   await Promise.all([
     notifyUser({
       userId: application.userId,
-      type: params.decision === "approved" ? "application" : "application",
+      type: "application",
       title:
         params.decision === "approved"
           ? "Seller application approved"

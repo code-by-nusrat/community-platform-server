@@ -1,4 +1,4 @@
-import { ObjectId, type Filter, type Sort } from "mongodb";
+import { ObjectId, type Document, type Filter, type Sort } from "mongodb";
 
 import { db } from "../../config/db.js";
 import type { AuthUser } from "../../middleware/auth.js";
@@ -58,7 +58,8 @@ export async function queryListings(query: ListingQuery) {
   if (query.includeAllStatuses) {
     if (query.status) filter.status = query.status;
   } else {
-    filter.status = { $in: ["approved", "active"] };
+    // Sold listings remain visible in the marketplace, sorted after available ones.
+    filter.status = { $in: ["approved", "active", "sold"] };
   }
 
   if (query.sellerId) filter.sellerId = query.sellerId;
@@ -91,13 +92,17 @@ export async function queryListings(query: ListingQuery) {
           ? { isFeatured: -1, views: -1, createdAt: -1 }
           : { isFeatured: -1, createdAt: -1 };
 
+  const pipeline: Document[] = [
+    { $match: filter },
+    { $addFields: { isSold: { $eq: ["$status", "sold"] } } },
+    { $sort: { isSold: 1, ...sort } },
+    { $skip: (page - 1) * limit },
+    { $limit: limit },
+    { $project: { isSold: 0 } },
+  ];
+
   const [items, total] = await Promise.all([
-    listingsCollection
-      .find(filter)
-      .sort(sort)
-      .skip((page - 1) * limit)
-      .limit(limit)
-      .toArray(),
+    listingsCollection.aggregate<IListing>(pipeline).toArray(),
     listingsCollection.countDocuments(filter),
   ]);
 
@@ -112,7 +117,23 @@ export async function queryListings(query: ListingQuery) {
   };
 }
 
-export async function getPublicListing(id: string) {
+const listingViewHits = new Map<string, number>();
+
+function shouldCountListingView(listingId: string, viewerKey: string) {
+  const now = Date.now();
+  const key = `${viewerKey}:${listingId}`;
+  const last = listingViewHits.get(key) ?? 0;
+  if (now - last < 10 * 60 * 1000) return false;
+  listingViewHits.set(key, now);
+  if (listingViewHits.size > 5000) {
+    for (const [k, ts] of listingViewHits) {
+      if (now - ts > 10 * 60 * 1000) listingViewHits.delete(k);
+    }
+  }
+  return true;
+}
+
+export async function getPublicListing(id: string, viewerKey = "anonymous") {
   const _id = toObjectId(id);
   const listing = await listingsCollection.findOne({
     _id,
@@ -120,8 +141,11 @@ export async function getPublicListing(id: string) {
   });
   if (!listing) throw new Error("Listing not found.");
 
-  await listingsCollection.updateOne({ _id }, { $inc: { views: 1 } });
-  return { ...listing, views: listing.views + 1 };
+  if (shouldCountListingView(id, viewerKey)) {
+    await listingsCollection.updateOne({ _id }, { $inc: { views: 1 } });
+    return { ...listing, views: listing.views + 1 };
+  }
+  return listing;
 }
 
 export async function createListing(sellerId: string, input: CreateListingInput) {
@@ -242,7 +266,7 @@ export async function adminReviewListing(
       lines: [
         `Your listing "${listing.title}" is now "${patch.status}".`,
         patch.status === "approved" || patch.status === "active"
-          ? "It is live on Bechedaw and visible to buyers. You can also promote it as a featured listing from your seller dashboard."
+          ? "It is live on Bechedaw and visible to users. You can also promote it as a featured listing from your seller dashboard."
           : patch.status === "rejected"
             ? "Please review your listing details and resubmit if needed."
             : "You can view the current status in your seller dashboard.",

@@ -1,6 +1,6 @@
 import type { ListingCondition } from "../listings/listings.model.js";
 
-/** Public, minimal listing projection returned by the assistant. No seller/buyer data. */
+/** Public, minimal listing projection returned by the assistant. No seller/user private data. */
 export interface SafeListing {
   id: string;
   title: string;
@@ -18,6 +18,7 @@ export interface SearchFilters {
   condition?: ListingCondition;
   location?: string;
   category?: string;
+  searchTerms?: string[];
 }
 
 export type ChatTurn = {

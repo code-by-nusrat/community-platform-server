@@ -184,7 +184,7 @@ export async function sendMessage(userId: string, conversationId: string, body: 
       type: "system",
       title: `New message from ${senderName}`,
       message: body.slice(0, 140),
-      href: `/messages?conversation=${conversation._id.toHexString()}`,
+     href: `/dashboard/user/messages?conversation=${conversation._id.toHexString()}`,
     }).catch(() => false),
     sendUserEmail({
       userId: recipientId,
@@ -196,7 +196,7 @@ export async function sendMessage(userId: string, conversationId: string, body: 
         "Reply in your Bechedaw inbox to keep the conversation going.",
       ],
       ctaLabel: "Open conversation",
-      ctaHref: `/messages?conversation=${conversation._id.toHexString()}`,
+      ctaHref: `/dashboard/user/messages?conversation=${conversation._id.toHexString()}`,
     }).catch(() => false),
   ]);
 

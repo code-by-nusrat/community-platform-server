@@ -1,7 +1,13 @@
 ﻿import { Router } from "express";
 
 import { requireAuth } from "../../middleware/auth.js";
-import { requireRole } from "../../middleware/rbac.js";
+import { requireBuyer, requireRole } from "../../middleware/rbac.js";
+import {
+  paymentCheckoutIpLimit,
+  paymentCheckoutLimit,
+  paymentVerifyIpLimit,
+  paymentVerifyLimit,
+} from "../../middleware/rateLimit.js";
 import {
   adminPaymentsHandler,
   createCheckoutHandler,
@@ -11,7 +17,7 @@ import {
 
 export const paymentsRouter = Router();
 
-paymentsRouter.post("/checkout", requireAuth, createCheckoutHandler);
-paymentsRouter.post("/verify", requireAuth, verifyPaymentHandler);
+paymentsRouter.post("/checkout", requireAuth, requireBuyer, paymentCheckoutIpLimit, paymentCheckoutLimit, createCheckoutHandler);
+paymentsRouter.post("/verify", requireAuth, requireBuyer, paymentVerifyIpLimit, paymentVerifyLimit, verifyPaymentHandler);
 paymentsRouter.get("/my", requireAuth, myPaymentsHandler);
 paymentsRouter.get("/admin", requireAuth, requireRole("admin"), adminPaymentsHandler);

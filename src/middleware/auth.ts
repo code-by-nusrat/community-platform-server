@@ -1,5 +1,12 @@
 ﻿import type { NextFunction, Request, Response } from "express";
-import jwt from "jsonwebtoken";
+import {
+  createRemoteJWKSet,
+  jwtVerify,
+  type JWTPayload,
+} from "jose";
+import { ObjectId } from "mongodb";
+
+import { db } from "../config/db.js";
 
 export type AuthUser = {
   id: string;
@@ -9,83 +16,171 @@ export type AuthUser = {
   sellerStatus: "none" | "pending" | "approved" | "rejected" | "suspended";
 };
 
+type DbUserRecord = {
+  _id?: ObjectId;
+  id?: string;
+  email?: string;
+  name?: string;
+  role?: string;
+  sellerStatus?: string;
+  isBanned?: boolean;
+};
+
+type RequestAuthCache = {
+  token?: string;
+  dbUser?: DbUserRecord | null;
+  resolvedUser?: AuthUser | null;
+  resolvedError?: "missing" | "banned" | "invalid";
+};
+
 declare module "express-serve-static-core" {
   interface Request {
     authUser?: AuthUser;
+    authCache?: RequestAuthCache;
   }
 }
 
-type JwtPayload = {
-  sub?: string;
-  email?: string;
-  name?: string;
-  role?: AuthUser["role"];
-  sellerStatus?: AuthUser["sellerStatus"];
-};
+const authBaseURL =
+  process.env.BETTER_AUTH_URL || "http://localhost:3000";
 
-function getJwtSecret() {
-  return process.env.JWT_SECRET || process.env.BETTER_AUTH_SECRET;
-}
+const JWKS = createRemoteJWKSet(
+  new URL("/api/auth/jwks", authBaseURL)
+);
 
-function parseUser(payload: JwtPayload): AuthUser | null {
-  if (!payload.sub || !payload.email) return null;
+const VALID_ROLES = ["user", "seller", "admin"] as const;
+const VALID_SELLER_STATUSES = [
+  "none",
+  "pending",
+  "approved",
+  "rejected",
+  "suspended",
+] as const;
+
+function parseClaims(payload: JWTPayload) {
+  if (!payload.sub || typeof payload.email !== "string") {
+    return null;
+  }
   return {
-    id: payload.sub,
+    sub: payload.sub,
     email: payload.email,
-    name: payload.name,
-    role: payload.role ?? "user",
-    sellerStatus: payload.sellerStatus ?? "none",
+    name: typeof payload.name === "string" ? payload.name : undefined,
   };
 }
 
-export function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const header = req.headers.authorization;
-  if (!header?.startsWith("Bearer ")) {
-    return res.status(401).json({ error: { message: "Authentication required." } });
+async function verifyTokenClaims(token: string) {
+  const { payload } = await jwtVerify(token, JWKS, {
+    issuer: authBaseURL,
+    audience: process.env.JWT_AUDIENCE || process.env.API_JWT_AUDIENCE || "bechedaw-api",
+    algorithms: ["EdDSA"],
+  });
+
+  return parseClaims(payload);
+}
+
+function userLookup(userId: string) {
+  const or: Record<string, unknown>[] = [{ id: userId }];
+  if (ObjectId.isValid(userId)) or.push({ _id: new ObjectId(userId) });
+  return { $or: or };
+}
+
+async function getDbUser(userId: string): Promise<DbUserRecord | null> {
+  return db.collection<DbUserRecord>("user").findOne(userLookup(userId) as never);
+}
+
+function toAuthUser(dbUser: DbUserRecord, claims: { sub: string; email: string; name?: string }): AuthUser | null {
+  const role = VALID_ROLES.includes(dbUser.role as AuthUser["role"]) ? (dbUser.role as AuthUser["role"]) : "user";
+  const sellerStatus = VALID_SELLER_STATUSES.includes(dbUser.sellerStatus as AuthUser["sellerStatus"])
+    ? (dbUser.sellerStatus as AuthUser["sellerStatus"])
+    : "none";
+  const id = typeof dbUser.id === "string" && dbUser.id ? dbUser.id : dbUser._id?.toHexString() ?? claims.sub;
+  const email = typeof dbUser.email === "string" && dbUser.email ? dbUser.email : claims.email;
+  const name = typeof dbUser.name === "string" ? dbUser.name : claims.name;
+  return { id, email, name, role, sellerStatus };
+}
+
+async function resolveRequestUser(req: Request, token: string): Promise<{ user: AuthUser | null; error?: "missing" | "banned" | "invalid" }> {
+  const cache = req.authCache;
+  if (cache?.token === token && cache.resolvedUser !== undefined) {
+    return { user: cache.resolvedUser, error: cache.resolvedError };
   }
 
-  const token = header.slice("Bearer ".length).trim();
-  const secret = getJwtSecret();
-  if (!secret) {
-    return res.status(500).json({ error: { message: "Server auth is not configured." } });
+  const claims = await verifyTokenClaims(token);
+  if (!claims) {
+    req.authCache = { token, resolvedUser: null, resolvedError: "invalid" };
+    return { user: null, error: "invalid" };
+  }
+
+  const dbUser = await getDbUser(claims.sub);
+  if (!dbUser) {
+    req.authCache = { token, dbUser: null, resolvedUser: null, resolvedError: "missing" };
+    return { user: null, error: "missing" };
+  }
+  if (dbUser.isBanned === true) {
+    req.authCache = { token, dbUser, resolvedUser: null, resolvedError: "banned" };
+    return { user: null, error: "banned" };
+  }
+
+  const user = toAuthUser(dbUser, claims);
+  req.authCache = { token, dbUser, resolvedUser: user };
+  return { user };
+}
+
+export async function requireAuth(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  const header = req.headers.authorization;
+
+  if (!header?.startsWith("Bearer ")) {
+    return res.status(401).json({
+      error: { message: "Authentication required." },
+    });
   }
 
   try {
-    const payload = jwt.verify(token, secret, {
-      audience: process.env.JWT_AUDIENCE || "bechedaw-api",
-      issuer: process.env.JWT_ISSUER || process.env.BETTER_AUTH_URL || "http://localhost:3000",
-    }) as JwtPayload;
+    const token = header.slice(7).trim();
+    const result = await resolveRequestUser(req, token);
 
-    const user = parseUser(payload);
-    if (!user) {
-      return res.status(401).json({ error: { message: "Invalid authentication token." } });
+    if (!result.user) {
+      if (result.error === "banned") {
+        return res.status(403).json({ error: { message: "Your account has been suspended." } });
+      }
+      return res.status(401).json({
+        error: { message: "Invalid or expired authentication token." },
+      });
     }
 
-    req.authUser = user;
+    req.authUser = result.user;
     return next();
   } catch {
-    return res.status(401).json({ error: { message: "Invalid or expired authentication token." } });
+    // Do not leak JWT/internal verification details.
+    return res.status(401).json({
+      error: { message: "Invalid or expired authentication token." },
+    });
   }
 }
 
-/** Sets req.authUser when a valid Bearer token is present; otherwise continues anonymously. */
-export function optionalAuth(req: Request, _res: Response, next: NextFunction) {
+export async function optionalAuth(
+  req: Request,
+  _res: Response,
+  next: NextFunction
+) {
   const header = req.headers.authorization;
-  if (!header?.startsWith("Bearer ")) return next();
 
-  const token = header.slice("Bearer ".length).trim();
-  const secret = getJwtSecret();
-  if (!secret) return next();
+  if (!header?.startsWith("Bearer ")) {
+    return next();
+  }
 
   try {
-    const payload = jwt.verify(token, secret, {
-      audience: process.env.JWT_AUDIENCE || "bechedaw-api",
-      issuer: process.env.JWT_ISSUER || process.env.BETTER_AUTH_URL || "http://localhost:3000",
-    }) as JwtPayload;
-    const user = parseUser(payload);
-    if (user) req.authUser = user;
+    const token = header.slice(7).trim();
+    const result = await resolveRequestUser(req, token);
+    if (result.user) {
+      req.authUser = result.user;
+    }
+    // Banned/missing/invalid token -> continue anonymously for public endpoints.
   } catch {
-    // Ignore invalid optional auth; protected routes still enforce requireAuth.
+    // Continue anonymously.
   }
 
   return next();

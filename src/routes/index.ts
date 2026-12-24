@@ -1,6 +1,6 @@
 import { Router } from "express";
 
-import { adminRouter } from "../modules/admin/admin.route.js";
+import adminRouter from "../modules/admin/admin.route.js";
 import { aiRouter } from "../modules/ai/ai.route.js";
 import { categoriesRouter } from "../modules/categories/categories.route.js";
 import { emailRouter } from "../modules/email/email.route.js";

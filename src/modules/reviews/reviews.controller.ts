@@ -19,7 +19,9 @@ function fail(res: Response, error: unknown, fallback: string) {
     : message.includes("not found") || message.includes("Invalid")
       ? 404
       : 400;
-  return res.status(status).json({ error: { message } });
+  const known = status < 500;
+  if (!known) console.error("[reviews]", message);
+  return res.status(status).json({ error: { message: known ? message : fallback } });
 }
 
 export async function createReviewHandler(req: Request, res: Response) {

@@ -1,6 +1,7 @@
 import { Router } from "express";
 
 import { requireAuth } from "../../middleware/auth.js";
+import { reviewCreateIpLimit, reviewCreateLimit } from "../../middleware/rateLimit.js";
 import {
   createReviewHandler,
   getReviewForOrderHandler,
@@ -13,4 +14,4 @@ reviewsRouter.use(requireAuth);
 
 reviewsRouter.get("/me", listMyReviewsHandler);
 reviewsRouter.get("/order/:orderId", getReviewForOrderHandler);
-reviewsRouter.post("/", createReviewHandler);
+reviewsRouter.post("/", reviewCreateIpLimit, reviewCreateLimit, createReviewHandler);

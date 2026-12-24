@@ -1,4 +1,4 @@
-﻿import { Router } from "express";
+import { Router } from "express";
 
 import { db } from "../../config/db.js";
 
@@ -17,7 +17,7 @@ testimonialsRouter.get("/", async (_req, res) => {
       rating: 1,
       comment: 1,
       createdAt: 1,
-      reviewerName: { $ifNull: [{ $first: "$reviewer.name" }, "Bechedaw buyer"] },
+      reviewerName: { $ifNull: [{ $first: "$reviewer.name" }, "Bechedaw user"] },
       reviewerImage: { $first: "$reviewer.image" },
       listingTitle: { $first: "$listing.title" },
     } },

@@ -11,7 +11,9 @@ import {
 function fail(res: Response, error: unknown, fallback: string) {
   const message = error instanceof Error ? error.message : fallback;
   const status = message.includes("not found") ? 404 : message.includes("access") ? 403 : 400;
-  return res.status(status).json({ error: { message } });
+  const known = status < 500;
+  if (!known) console.error("[messages]", message);
+  return res.status(status).json({ error: { message: known ? message : fallback } });
 }
 
 export async function listConversationsHandler(req: Request, res: Response) {
@@ -92,15 +94,19 @@ export async function streamMessagesHandler(req: Request, res: Response) {
   };
 
   await poll();
-  const interval = setInterval(() => void poll(), 1500);
+  const interval = setInterval(() => void poll(), 5000);
   const heartbeat = setInterval(() => {
     if (!closed) res.write(": keepalive\n\n");
-  }, 20000);
+  }, 25000);
 
-  req.on("close", () => {
+  const cleanup = () => {
+    if (closed) return;
     closed = true;
     clearInterval(interval);
     clearInterval(heartbeat);
-    res.end();
-  });
+    if (!res.writableEnded) res.end();
+  };
+
+  req.on("close", cleanup);
+  res.on("close", cleanup);
 }

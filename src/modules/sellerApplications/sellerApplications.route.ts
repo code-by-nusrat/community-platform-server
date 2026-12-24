@@ -2,6 +2,7 @@ import { Router } from "express";
 
 import { requireAuth } from "../../middleware/auth.js";
 import { requireRole } from "../../middleware/rbac.js";
+import { sellerApplicationIpLimit, sellerApplicationLimit } from "../../middleware/rateLimit.js";
 import {
   createSellerApplicationHandler,
   getMySellerApplicationHandler,
@@ -12,7 +13,7 @@ import {
 
 export const sellerApplicationsRouter = Router();
 
-sellerApplicationsRouter.post("/", requireAuth, createSellerApplicationHandler);
+sellerApplicationsRouter.post("/", requireAuth, sellerApplicationIpLimit, sellerApplicationLimit, createSellerApplicationHandler);
 sellerApplicationsRouter.get("/me", requireAuth, getMySellerApplicationHandler);
 sellerApplicationsRouter.patch("/profile", requireAuth, updateMySellerProfileHandler);
 sellerApplicationsRouter.get("/", requireAuth, requireRole("admin"), listSellerApplicationsHandler);

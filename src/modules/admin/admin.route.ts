@@ -1,39 +1,51 @@
-﻿import { Router } from "express";
+﻿
+import { Router } from "express";
+
+import {
+  overviewHandler,
+  analyticsHandler,
+  usersHandler,
+  updateUserHandler,
+  userOrdersHandler,
+  userDetailHandler,
+  sellersHandler,
+  sellerDetailHandler,
+  deleteListingHandler,
+  ordersHandler,
+  refundOrderHandler,
+  reviewsHandler,
+  deleteReviewHandler,
+  transactionsHandler,
+} from "./admin.controller.js";
 
 import { requireAuth } from "../../middleware/auth.js";
 import { requireRole } from "../../middleware/rbac.js";
-import {
-  analyticsHandler,
-  deleteListingHandler,
-  deleteReviewHandler,
-  ordersHandler,
-  overviewHandler,
-  refundOrderHandler,
-  reviewsHandler,
-  sellerDetailHandler,
-  sellersHandler,
-  transactionsHandler,
-  updateUserHandler,
-  userDetailHandler,
-  userOrdersHandler,
-  usersHandler,
-} from "./admin.controller.js";
+import { adminMutationIpLimit, adminMutationLimit } from "../../middleware/rateLimit.js";
 
-export const adminRouter = Router();
+const router = Router();
 
-adminRouter.use(requireAuth, requireRole("admin"));
+// Protect every admin endpoint
+router.use(requireAuth, requireRole("admin"));
 
-adminRouter.get("/overview", overviewHandler);
-adminRouter.get("/analytics", analyticsHandler);
-adminRouter.get("/users", usersHandler);
-adminRouter.get("/users/:id/orders", userOrdersHandler);
-adminRouter.get("/users/:id", userDetailHandler);
-adminRouter.patch("/users/:id", updateUserHandler);
-adminRouter.get("/sellers", sellersHandler);
-adminRouter.get("/sellers/:id/details", sellerDetailHandler);
-adminRouter.delete("/listings/:id", deleteListingHandler);
-adminRouter.get("/orders", ordersHandler);
-adminRouter.patch("/orders/:id/refund", refundOrderHandler);
-adminRouter.get("/reviews", reviewsHandler);
-adminRouter.delete("/reviews/:id", deleteReviewHandler);
-adminRouter.get("/transactions", transactionsHandler);
+router.get("/overview", overviewHandler);
+router.get("/analytics", analyticsHandler);
+
+router.get("/users", usersHandler);
+router.patch("/users/:id", adminMutationIpLimit, adminMutationLimit, updateUserHandler);
+router.get("/users/:id/orders", userOrdersHandler);
+router.get("/users/:id", userDetailHandler);
+
+router.get("/sellers", sellersHandler);
+router.get("/sellers/:id", sellerDetailHandler);
+
+router.delete("/listings/:id", adminMutationIpLimit, adminMutationLimit, deleteListingHandler);
+
+router.get("/orders", ordersHandler);
+router.patch("/orders/:id/refund", adminMutationIpLimit, adminMutationLimit, refundOrderHandler);
+
+router.get("/reviews", reviewsHandler);
+router.delete("/reviews/:id", adminMutationIpLimit, adminMutationLimit, deleteReviewHandler);
+
+router.get("/transactions", transactionsHandler);
+
+export default router;

@@ -69,14 +69,14 @@ export async function streamOrderInvoicePdf(buyerId: string, orderId: string, re
   doc.text("SOLD BY", 320, y);
   y += 18;
   doc.font("Helvetica").fontSize(10).fillColor("#0f172a");
-  doc.text(clean(order.buyerName, "Buyer"), left, y, { width: 240 });
+  doc.text(clean(order.buyerName, "User"), left, y, { width: 240 });
   doc.text(clean(seller?.name ?? order.sellerName, "Seller"), 320, y, { width: 225 });
   y += 15;
   doc.fillColor("#475569").text(clean(order.buyerEmail), left, y, { width: 240 });
   doc.text(clean(seller?.email), 320, y, { width: 225 });
   y += 15;
   doc.fontSize(8);
-  doc.text(`Buyer ID: ${order.buyerId}`, left, y, { width: 240 });
+  doc.text(`User ID: ${order.buyerId}`, left, y, { width: 240 });
   doc.text(`Seller ID: ${order.sellerId}`, 320, y, { width: 225 });
   doc.fontSize(10);
 

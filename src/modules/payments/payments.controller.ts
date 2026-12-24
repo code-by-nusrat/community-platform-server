@@ -1,6 +1,8 @@
 ﻿import type { Request, Response } from "express";
+import { MongoServerError } from "mongodb";
 import { ZodError, z } from "zod";
 
+import { ForbiddenError } from "../../middleware/rbac.js";
 import {
   createCheckout,
   handleStripeWebhook,
@@ -16,26 +18,39 @@ function fail(res: Response, error: unknown, fallback: string) {
   if (error instanceof ZodError) {
     return res.status(400).json({ error: { message: error.issues[0]?.message ?? "Invalid request." } });
   }
+  if (error instanceof ForbiddenError) {
+    return res.status(403).json({ error: { message: error.message } });
+  }
+  if (error instanceof MongoServerError && error.code === 11000) {
+    return res.status(409).json({ error: { message: "This listing is no longer available for purchase." } });
+  }
   const message = error instanceof Error ? error.message : fallback;
   const status = message.includes("not found")
     ? 404
-    : message.includes("Invalid")
+    : message.includes("Invalid") || message.includes("does not match") || message.includes("not belong")
       ? 400
-      : message.includes("already")
+      : message.includes("already") ||
+          message.includes("cannot") ||
+          message.includes("not been completed") ||
+          message.includes("not configured") ||
+          message.includes("no longer available") ||
+          message.includes("unavailable") ||
+          message.includes("expired")
         ? 409
-        : message.includes("cannot be paid") || message.includes("not been completed")
-          ? 409
-          : 500;
-  return res.status(status).json({ error: { message } });
+        : 500;
+  const safeMessage = status >= 500 ? fallback : message;
+  if (status >= 500) console.error("[payments]", message);
+  return res.status(status).json({ error: { message: safeMessage } });
 }
 
 export async function createCheckoutHandler(req: Request, res: Response) {
   try {
     const { orderId } = checkoutSchema.parse(req.body);
     const result = await createCheckout(req.authUser!, orderId);
-    return res.status(result.mode === "demo" ? 200 : 201).json(result);
+   return res.status(201).json(result);
   } catch (error) {
-    return fail(res, error, "Could not start payment.");
+   console.error("🔥 STRIPE CHECKOUT ERROR:", error);
+  return fail(res, error, "Could not start payment.");
   }
 }
 

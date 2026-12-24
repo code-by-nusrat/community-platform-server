@@ -1,6 +1,8 @@
 import type { Request, Response } from "express";
+import { MongoServerError } from "mongodb";
 import { ZodError, z } from "zod";
 
+import { ForbiddenError } from "../../middleware/rbac.js";
 import {
   createOrder,
   findMyOrder,
@@ -10,7 +12,6 @@ import {
   listMyOrders,
   listSellerSales,
   markOrderDelivered,
-  markOrderPaid,
   markOrderShipped,
 } from "./orders.service.js";
 import { getInvoiceMetadata, streamOrderInvoicePdf } from "./invoice.service.js";
@@ -24,6 +25,12 @@ function fail(res: Response, error: unknown, fallback: string) {
   if (error instanceof ZodError) {
     return res.status(400).json({ error: { message: error.issues[0]?.message ?? "Invalid request." } });
   }
+  if (error instanceof ForbiddenError) {
+    return res.status(403).json({ error: { message: error.message } });
+  }
+  if (error instanceof MongoServerError && error.code === 11000) {
+    return res.status(409).json({ error: { message: "This listing is no longer available for purchase." } });
+  }
   const message = error instanceof Error ? error.message : fallback;
   const status = message.includes("not found")
     ? 404
@@ -31,8 +38,12 @@ function fail(res: Response, error: unknown, fallback: string) {
       ? 400
       : message.includes("do not have access")
         ? 403
-        : 409;
-  return res.status(status).json({ error: { message } });
+        : message.includes("cannot") || message.includes("already") || message.includes("Only") || message.includes("available")
+          ? 409
+          : 500;
+  const safeMessage = status >= 500 ? fallback : message;
+  if (status >= 500) console.error("[orders]", message);
+  return res.status(status).json({ error: { message: safeMessage } });
 }
 
 function idFromParams(req: Request) {
@@ -40,11 +51,25 @@ function idFromParams(req: Request) {
 }
 
 export async function createOrderHandler(req: Request, res: Response) {
+  console.log("🔥 CREATE ORDER ROUTE HIT", {
+    method: req.method,
+    url: req.originalUrl,
+    body: req.body,
+    user: req.authUser?.id,
+  });
+
   try {
     const input = createSchema.parse(req.body);
+
+    console.log("✅ ORDER INPUT VALIDATED", input);
+
     const order = await createOrder(req.authUser!, input);
+
+    console.log("✅ ORDER CREATED", order._id);
+
     return res.status(201).json({ message: "Order placed.", order });
   } catch (error) {
+    console.error("❌ CREATE ORDER ERROR:", error);
     return fail(res, error, "Could not place the order.");
   }
 }
@@ -96,16 +121,6 @@ export async function getOrderHandler(req: Request, res: Response) {
   }
 }
 
-export async function markOrderPaidHandler(req: Request, res: Response) {
-  try {
-    const id = idFromParams(req);
-    if (!id) return res.status(400).json({ error: { message: "Invalid order id." } });
-    const order = await markOrderPaid(req.authUser!.id, id);
-    return res.json({ message: "Payment confirmed. Your order is now confirmed.", order });
-  } catch (error) {
-    return fail(res, error, "Could not confirm the payment.");
-  }
-}
 
 export async function markOrderShippedHandler(req: Request, res: Response) {
   try {

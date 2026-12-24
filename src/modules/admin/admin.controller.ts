@@ -22,7 +22,8 @@ function qNum(value: unknown) { if (typeof value !== "string" || !value) return 
 function fail(res: Response, error: unknown, fallback: string) {
   const message = error instanceof Error ? error.message : fallback;
   const status = message.includes("not found") ? 404 : message.includes("Invalid") || message.includes("cannot") ? 400 : 500;
-  return res.status(status).json({ error: { message } });
+  if (status >= 500) console.error("[admin]", message);
+  return res.status(status).json({ error: { message: status >= 500 ? fallback : message } });
 }
 
 export async function overviewHandler(_req: Request, res: Response) {

@@ -24,6 +24,7 @@ export interface IListing {
   location: string;
   sellerId: string;
   status: ListingStatus;
+  soldOrderId?: string;
   isFeatured: boolean;
   views: number;
   createdAt: Date;

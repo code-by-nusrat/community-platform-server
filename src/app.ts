@@ -1,12 +1,21 @@
 ﻿import cors from "cors";
-import express, { type Express, type Request, type Response } from "express";
+import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import helmet from "helmet";
+import { randomUUID } from "node:crypto";
 
 import { aiRouter } from "./modules/ai/ai.route.js";
 import { stripeWebhookHandler } from "./modules/payments/payments.controller.js";
 import router from "./routes/index.js";
 
 const app: Express = express();
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const headerId = req.headers["x-request-id"];
+  const requestId = typeof headerId === "string" && headerId.trim() ? headerId.trim().slice(0, 100) : randomUUID();
+  (req as Request & { requestId?: string }).requestId = requestId;
+  res.setHeader("X-Request-Id", requestId);
+  next();
+});
 
 app.use(helmet());
 app.use(
@@ -37,6 +46,14 @@ app.use("/api/v1", router);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ error: { message: "Route not found." } });
+});
+
+// Centralized fallback error handler (sanitized response, detailed server log).
+app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+  const requestId = (req as Request & { requestId?: string }).requestId;
+  console.error("[api-error]", { requestId, method: req.method, path: req.originalUrl, message: err instanceof Error ? err.message : "Unknown error" });
+  if (res.headersSent) return;
+  return res.status(500).json({ error: { message: "An unexpected error occurred. Please try again.", requestId } });
 });
 
 export default app;

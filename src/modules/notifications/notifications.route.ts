@@ -1,6 +1,7 @@
 import { Router } from "express";
 
 import { requireAuth } from "../../middleware/auth.js";
+import { notificationMutationLimit } from "../../middleware/rateLimit.js";
 import {
   listNotificationsHandler,
   markAllNotificationsReadHandler,
@@ -12,5 +13,5 @@ export const notificationsRouter = Router();
 notificationsRouter.use(requireAuth);
 
 notificationsRouter.get("/", listNotificationsHandler);
-notificationsRouter.patch("/read-all", markAllNotificationsReadHandler);
-notificationsRouter.patch("/:id/read", markNotificationReadHandler);
+notificationsRouter.patch("/read-all", notificationMutationLimit, markAllNotificationsReadHandler);
+notificationsRouter.patch("/:id/read", notificationMutationLimit, markNotificationReadHandler);

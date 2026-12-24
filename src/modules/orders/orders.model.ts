@@ -27,7 +27,7 @@ export interface Order {
   status: OrderStatus;
   paymentStatus: PaymentStatus;
   shippingAddress: string;
-  /** Denormalised snapshots so buyer-side views do not depend on listing availability. */
+  /** Denormalised snapshots so user-side views do not depend on listing availability. */
   listingTitle: string;
   listingImage?: string;
   sellerName?: string;
