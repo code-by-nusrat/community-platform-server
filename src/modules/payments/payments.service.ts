@@ -1,4 +1,3 @@
-
 import { ObjectId } from "mongodb";
 import Stripe from "stripe";
 
@@ -33,7 +32,78 @@ type StripeWebhookEventRecord = {
 
 const stripeWebhookEventsCollection =
   db.collection<StripeWebhookEventRecord>("stripeWebhookEvents");
+type StripeCustomerRecord = {
+  _id: ObjectId;
+  userId: string;
+  stripeCustomerId: string;
+  createdAt: Date;
+  updatedAt: Date;
+};
 
+const stripeCustomersCollection =
+  db.collection<StripeCustomerRecord>("stripeCustomers");
+
+let stripeCustomerIndexesReady: Promise<unknown> | null = null;
+
+async function ensureStripeCustomerIndexes() {
+  stripeCustomerIndexesReady ??= stripeCustomersCollection.createIndex(
+    { userId: 1 },
+    { unique: true },
+  );
+
+  await stripeCustomerIndexesReady;
+}
+
+async function getOrCreateStripeCustomer(
+  stripe: Stripe,
+  buyer: AuthUser,
+) {
+  await ensureStripeCustomerIndexes();
+
+  const existing = await stripeCustomersCollection.findOne({
+    userId: buyer.id,
+  });
+
+  if (existing) {
+    const customer = await stripe.customers.retrieve(
+      existing.stripeCustomerId,
+    );
+
+    if (!customer.deleted) {
+      return customer.id;
+    }
+  }
+
+  const customer = await stripe.customers.create(
+    {
+      email: buyer.email,
+      metadata: {
+        bechedawUserId: buyer.id,
+      },
+    },
+    {
+      idempotencyKey: `bechedaw-customer-${buyer.id}`,
+    },
+  );
+
+  await stripeCustomersCollection.updateOne(
+    { userId: buyer.id },
+    {
+      $set: {
+        stripeCustomerId: customer.id,
+        updatedAt: new Date(),
+      },
+      $setOnInsert: {
+        _id: new ObjectId(),
+        userId: buyer.id,
+        createdAt: new Date(),
+      },
+    },
+    { upsert: true },
+  );
+
+  return customer.id;
+}
 let stripeEventIndexesReady: Promise<unknown> | null = null;
 
 function ensureStripeWebhookEventIndexes() {
@@ -378,6 +448,85 @@ async function notifyIfPaymentSucceeded(
   }
 }
 
+/**
+ * Looks at earlier Stripe checkouts for this order before starting a new one.
+ * - Already paid (the browser never came back to confirm): confirm it now.
+ * - Still open: send the buyer back to the same checkout.
+ * This stops the same order from being charged twice.
+ */
+async function resumeEarlierCheckout(
+  stripe: Stripe,
+  order: Order,
+): Promise<CheckoutResult | null> {
+  const earlier = await paymentsCollection
+    .find({
+      orderId: toHex(order._id),
+      method: "stripe",
+      status: { $nin: ["paid", "refunded"] },
+    })
+    .sort({ createdAt: -1 })
+    .toArray();
+
+  let open: { payment: Payment; url: string } | null = null;
+
+  for (const payment of earlier) {
+    if (!payment.transactionId.startsWith("cs_")) continue;
+
+    const session = await stripe.checkout.sessions.retrieve(
+      payment.transactionId,
+    );
+
+    if (session.payment_status === "paid") {
+      const paymentIntent =
+        typeof session.payment_intent === "string"
+          ? session.payment_intent
+          : undefined;
+
+      const updated = await confirmPaidPayment(payment, {
+        verifiedBy: "retry",
+        sessionId: session.id,
+        paymentIntent,
+      });
+
+      const synced = await markOrderPaidInternal(
+        order,
+        "Earlier Stripe payment found. Order confirmed.",
+        updated,
+        paymentIntent,
+      );
+
+      await notifyIfPaymentSucceeded(updated._id, synced);
+
+      return {
+        mode: "stripe",
+        message:
+          synced.paymentStatus === "refunded"
+            ? "This listing was already purchased. Your payment is being refunded."
+            : "This order was already paid. No new payment was taken.",
+        payment:
+          (await paymentsCollection.findOne({ _id: updated._id })) ?? updated,
+        order: synced,
+      };
+    }
+
+    if (!open && session.status === "open" && session.url) {
+      open = { payment, url: session.url };
+    }
+  }
+
+  if (open && !["cancelled", "refunded"].includes(order.status)) {
+    return {
+      mode: "stripe",
+      checkoutUrl: open.url,
+      message: "Continuing your earlier checkout.",
+      payment: open.payment,
+      order,
+    };
+  }
+
+  return null;
+}
+
 export async function createCheckout(
   buyer: AuthUser,
   orderId: string,
@@ -385,13 +534,27 @@ export async function createCheckout(
   assertCanBuyerPurchase(buyer);
   await ensurePaymentIndexes();
 
-  const order = await findOwnedOrder(buyer.id, orderId);
+  let order = await findOwnedOrder(buyer.id, orderId);
 
   if (!ObjectId.isValid(order.listingId)) {
     throw new Error("Invalid listing reference in order.");
   }
 
+  const stripe = getStripe();
+
+  if (!stripe) {
+    throw new Error("Stripe payments are currently unavailable.");
+  }
+
+  // Resume an earlier checkout before creating another payment.
+  if (order.paymentStatus !== "paid") {
+    const resumed = await resumeEarlierCheckout(stripe, order);
+    if (resumed) return resumed;
+  }
+
   await releaseStaleOrdersForListing(order.listingId);
+
+  order = await findOwnedOrder(buyer.id, orderId);
 
   if (order.paymentStatus === "paid") {
     throw new Error("This order has already been paid.");
@@ -409,10 +572,7 @@ export async function createCheckout(
     _id: new ObjectId(order.listingId),
   });
 
-  if (
-    !listing ||
-    !["approved", "active"].includes(listing.status)
-  ) {
+  if (!listing || !["approved", "active"].includes(listing.status)) {
     throw new Error("This listing is no longer available.");
   }
 
@@ -442,11 +602,11 @@ export async function createCheckout(
     };
   }
 
-  const stripe = getStripe();
-
-  if (!stripe) {
-    throw new Error("Stripe payments are currently unavailable.");
-  }
+  // Get the existing Stripe Customer or create one.
+  const stripeCustomerId = await getOrCreateStripeCustomer(
+    stripe,
+    buyer,
+  );
 
   const now = new Date();
 
@@ -475,71 +635,91 @@ export async function createCheckout(
 
   const paymentId = result.insertedId;
 
-  const session = await stripe.checkout.sessions.create({
-    mode: "payment",
+  try {
+    const session = await stripe.checkout.sessions.create({
+      mode: "payment",
 
-    // Aligns Stripe's abandonment window with the pending-order reservation TTL.
-    expires_at: Math.floor(Date.now() / 1000) + 60 * 60,
+      expires_at: Math.floor(Date.now() / 1000) + 60 * 60,
 
-    success_url: `${clientOrigin()}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+      success_url: `${clientOrigin()}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
 
-    cancel_url: `${clientOrigin()}/payment/success?payment=cancelled`,
+      cancel_url: `${clientOrigin()}/payment/success?payment=cancelled`,
 
-    customer_email: buyer.email,
+      // Reuse the same Stripe Customer for returning buyers.
+      customer: stripeCustomerId,
 
-    client_reference_id: toHex(order._id),
+      // Let the customer choose to save their card.
+      saved_payment_method_options: {
+        payment_method_save: "enabled",
+      },
 
-    metadata: {
-      orderId: toHex(order._id),
-      paymentId: paymentId.toHexString(),
-      transactionId,
-      buyerId: buyer.id,
-      sellerId: order.sellerId,
-    },
+      client_reference_id: toHex(order._id),
 
-    line_items: [
-      {
-        quantity: 1,
-        price_data: {
-          currency: "bdt",
-          unit_amount: Math.round(order.amount * 100),
+      metadata: {
+        orderId: toHex(order._id),
+        paymentId: paymentId.toHexString(),
+        transactionId,
+        buyerId: buyer.id,
+        sellerId: order.sellerId,
+      },
 
-          product_data: {
-            name: order.listingTitle.slice(0, 120) || "Bechedaw order",
-            description: "Bechedaw marketplace order payment",
+      line_items: [
+        {
+          quantity: 1,
+          price_data: {
+            currency: "bdt",
+            unit_amount: Math.round(order.amount * 100),
 
-            ...(order.listingImage
-              ? { images: [order.listingImage] }
-              : {}),
+            product_data: {
+              name: order.listingTitle.slice(0, 120) || "Bechedaw order",
+              description: "Bechedaw marketplace order payment",
+
+              ...(order.listingImage
+                ? { images: [order.listingImage] }
+                : {}),
+            },
           },
         },
+      ],
+    });
+
+    await paymentsCollection.updateOne(
+      { _id: paymentId },
+      {
+        $set: {
+          transactionId: session.id,
+          "gatewayResponse.sessionId": session.id,
+          "gatewayResponse.stage": "checkout_created",
+          updatedAt: new Date(),
+        },
       },
-    ],
-  });
+    );
 
-  await paymentsCollection.updateOne(
-    { _id: paymentId },
-    {
-      $set: {
-        transactionId: session.id,
-        "gatewayResponse.sessionId": session.id,
-        "gatewayResponse.stage": "checkout_created",
-        updatedAt: new Date(),
+    const payment = (await paymentsCollection.findOne({
+      _id: paymentId,
+    }))!;
+
+    return {
+      mode: "stripe",
+      checkoutUrl: session.url ?? undefined,
+      message: "Stripe checkout session created.",
+      payment,
+      order,
+    };
+  } catch (error) {
+    await paymentsCollection.updateOne(
+      { _id: paymentId, status: { $ne: "paid" } },
+      {
+        $set: {
+          status: "failed",
+          updatedAt: new Date(),
+          "gatewayResponse.stage": "checkout_creation_failed",
+        },
       },
-    },
-  );
+    );
 
-  const payment = (await paymentsCollection.findOne({
-    _id: paymentId,
-  }))!;
-
-  return {
-    mode: "stripe",
-    checkoutUrl: session.url ?? undefined,
-    message: "Stripe checkout session created.",
-    payment,
-    order,
-  };
+    throw error;
+  }
 }
 
 export async function verifyCheckoutSession(
