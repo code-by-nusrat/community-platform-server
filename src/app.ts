@@ -14,8 +14,7 @@ import { aiRouter } from "./modules/ai/ai.route.js";
 import { stripeWebhookHandler } from "./modules/payments/payments.controller.js";
 import router from "./routes/index.js";
 
-// Load Helmet using Node.js require to avoid TypeScript
-// default-import resolution issues.
+// Load Helmet using Node.js require.
 const require = createRequire(import.meta.url);
 
 type HelmetFactory = () => RequestHandler;
@@ -63,7 +62,8 @@ app.use(
   }),
 );
 
-// Stripe webhook must receive the raw body for signature verification.
+// Stripe webhook must receive the raw request body
+// for signature verification.
 app.post(
   "/api/v1/payments/webhook",
   express.raw({ type: "application/json" }),
