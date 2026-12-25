@@ -40,11 +40,35 @@ declare module "express-serve-static-core" {
   }
 }
 
+const PRODUCTION_FRONTEND_ORIGIN =
+  "https://community-marketplace-client.vercel.app";
+const BACKEND_ORIGIN = "https://community-marketplace-roan.vercel.app";
+
+function toOrigin(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+// Better Auth and its JWKS are hosted by the Next.js frontend, never by Express.
+// If BETTER_AUTH_URL is unset or points to the Express domain, jwtVerify would
+// fetch JWKS from the wrong host and check the wrong issuer, causing every
+// dashboard request to fail with "Invalid or expired authentication token."
+const configuredAuthOrigin = toOrigin(process.env.BETTER_AUTH_URL);
 const authBaseURL =
-  process.env.BETTER_AUTH_URL || "http://localhost:3000";
+  configuredAuthOrigin && configuredAuthOrigin !== BACKEND_ORIGIN
+    ? configuredAuthOrigin
+    : process.env.NODE_ENV === "production" || process.env.VERCEL
+      ? PRODUCTION_FRONTEND_ORIGIN
+      : "http://localhost:3000";
 
 const JWKS = createRemoteJWKSet(
-  new URL("/api/auth/jwks", authBaseURL)
+  new URL("/api/auth/jwks", authBaseURL),
+  // Pick up JWKS key rotation promptly without weakening signature verification.
+  { cacheMaxAge: 60_000 },
 );
 
 const VALID_ROLES = ["user", "seller", "admin"] as const;
