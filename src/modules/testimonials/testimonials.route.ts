@@ -6,38 +6,65 @@ export const testimonialsRouter = Router();
 
 testimonialsRouter.get("/", async (_req, res, next) => {
   try {
-    const collection = db.collection("reviews");
-
-    const totalReviews = await collection.countDocuments({});
-
-    const sampleReviews = await collection
-      .find(
-        {},
+    const testimonials = await db
+      .collection("reviews")
+      .aggregate([
         {
-          projection: {
+          $match: {
+            rating: { $gte: 1, $lte: 5 },
+            comment: { $type: "string", $ne: "" },
+          },
+        },
+        { $sort: { createdAt: -1 } },
+        { $limit: 12 },
+        {
+          $lookup: {
+            from: "user",
+            localField: "reviewerId",
+            foreignField: "id",
+            as: "reviewer",
+          },
+        },
+        {
+          $addFields: {
+            listingObjectId: {
+              $convert: {
+                input: "$listingId",
+                to: "objectId",
+                onError: null,
+                onNull: null,
+              },
+            },
+          },
+        },
+        {
+          $lookup: {
+            from: "listings",
+            localField: "listingObjectId",
+            foreignField: "_id",
+            as: "listing",
+          },
+        },
+        {
+          $project: {
+            _id: 1,
             rating: 1,
             comment: 1,
             createdAt: 1,
+            reviewerName: {
+              $ifNull: [
+                { $first: "$reviewer.name" },
+                "Bechedaw user",
+              ],
+            },
+            reviewerImage: { $first: "$reviewer.image" },
+            listingTitle: { $first: "$listing.title" },
           },
         },
-      )
-      .sort({ createdAt: -1 })
-      .limit(5)
+      ])
       .toArray();
 
-    res.json({
-      database: db.databaseName,
-      collection: "reviews",
-      totalReviews,
-      sampleReviews: sampleReviews.map((review) => ({
-        rating: review.rating,
-        ratingType: typeof review.rating,
-        hasComment:
-          typeof review.comment === "string" &&
-          review.comment.trim().length > 0,
-        createdAt: review.createdAt,
-      })),
-    });
+    res.json({ testimonials });
   } catch (error) {
     next(error);
   }
