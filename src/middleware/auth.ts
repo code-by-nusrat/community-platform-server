@@ -13,7 +13,8 @@ export type AuthUser = {
   email: string;
   name?: string;
   role: "user" | "seller" | "admin";
-  sellerStatus: "none" | "pending" | "approved" | "rejected" | "suspended";
+  sellerStatus: "none" | "pending" | "approved" | "rejected";
+  suspendedUntil: string | null;
 };
 
 type DbUserRecord = {
@@ -24,6 +25,7 @@ type DbUserRecord = {
   role?: string;
   sellerStatus?: string;
   isBanned?: boolean;
+  suspendedUntil?: Date | string | null;
 };
 
 type RequestAuthCache = {
@@ -77,7 +79,6 @@ const VALID_SELLER_STATUSES = [
   "pending",
   "approved",
   "rejected",
-  "suspended",
 ] as const;
 
 function parseClaims(payload: JWTPayload) {
@@ -101,7 +102,7 @@ async function verifyTokenClaims(token: string) {
   return parseClaims(payload);
 }
 
-function userLookup(userId: string) {
+export function userLookup(userId: string) {
   const or: Record<string, unknown>[] = [{ id: userId }];
   if (ObjectId.isValid(userId)) or.push({ _id: new ObjectId(userId) });
   return { $or: or };
@@ -111,15 +112,53 @@ async function getDbUser(userId: string): Promise<DbUserRecord | null> {
   return db.collection<DbUserRecord>("user").findOne(userLookup(userId) as never);
 }
 
-function toAuthUser(dbUser: DbUserRecord, claims: { sub: string; email: string; name?: string }): AuthUser | null {
-  const role = VALID_ROLES.includes(dbUser.role as AuthUser["role"]) ? (dbUser.role as AuthUser["role"]) : "user";
-  const sellerStatus = VALID_SELLER_STATUSES.includes(dbUser.sellerStatus as AuthUser["sellerStatus"])
+function toAuthUser(
+  dbUser: DbUserRecord,
+  claims: { sub: string; email: string; name?: string },
+): AuthUser | null {
+  const role = VALID_ROLES.includes(
+    dbUser.role as AuthUser["role"],
+  )
+    ? (dbUser.role as AuthUser["role"])
+    : "user";
+
+  const sellerStatus = VALID_SELLER_STATUSES.includes(
+    dbUser.sellerStatus as AuthUser["sellerStatus"],
+  )
     ? (dbUser.sellerStatus as AuthUser["sellerStatus"])
     : "none";
-  const id = typeof dbUser.id === "string" && dbUser.id ? dbUser.id : dbUser._id?.toHexString() ?? claims.sub;
-  const email = typeof dbUser.email === "string" && dbUser.email ? dbUser.email : claims.email;
-  const name = typeof dbUser.name === "string" ? dbUser.name : claims.name;
-  return { id, email, name, role, sellerStatus };
+
+  const id =
+    typeof dbUser.id === "string" && dbUser.id
+      ? dbUser.id
+      : dbUser._id?.toHexString() ?? claims.sub;
+
+  const email =
+    typeof dbUser.email === "string" && dbUser.email
+      ? dbUser.email
+      : claims.email;
+
+  const name =
+    typeof dbUser.name === "string"
+      ? dbUser.name
+      : claims.name;
+
+  const suspendedUntil =
+  dbUser.suspendedUntil instanceof Date
+    ? dbUser.suspendedUntil.toISOString()
+    : typeof dbUser.suspendedUntil === "string" &&
+        !Number.isNaN(Date.parse(dbUser.suspendedUntil))
+      ? new Date(dbUser.suspendedUntil).toISOString()
+      : null;
+
+  return {
+    id,
+    email,
+    name,
+    role,
+    sellerStatus,
+    suspendedUntil,
+  };
 }
 
 async function resolveRequestUser(req: Request, token: string): Promise<{ user: AuthUser | null; error?: "missing" | "banned" | "invalid" }> {
@@ -168,8 +207,12 @@ export async function requireAuth(
 
     if (!result.user) {
       if (result.error === "banned") {
-        return res.status(403).json({ error: { message: "Your account has been suspended." } });
-      }
+  return res.status(403).json({
+    error: {
+      message: "Your account has been blocked. Please contact support.",
+    },
+  });
+}
       return res.status(401).json({
         error: { message: "Invalid or expired authentication token." },
       });
@@ -205,6 +248,36 @@ export async function optionalAuth(
     // Banned/missing/invalid token -> continue anonymously for public endpoints.
   } catch {
     // Continue anonymously.
+  }
+
+  return next();
+}
+export function isUserSuspended(user: AuthUser): boolean {
+  if (!user.suspendedUntil) return false;
+
+  const expiry = new Date(user.suspendedUntil).getTime();
+
+  return Number.isFinite(expiry) && expiry > Date.now();
+}
+
+export function requireActiveAccount(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  if (!req.authUser) {
+    return res.status(401).json({
+      error: { message: "Authentication required." },
+    });
+  }
+
+  if (isUserSuspended(req.authUser)) {
+    return res.status(403).json({
+      error: {
+        message: `Your account is temporarily suspended until ${req.authUser.suspendedUntil}. You cannot perform marketplace activities during this period.`,
+        suspendedUntil: req.authUser.suspendedUntil,
+      },
+    });
   }
 
   return next();

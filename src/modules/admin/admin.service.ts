@@ -117,6 +117,8 @@ export async function listAdminUsers(query: {
   search?: string;
   role?: string;
   sellerStatus?: string;
+    suspended?: boolean;
+
   page?: number;
   limit?: number;
 }) {
@@ -124,9 +126,16 @@ export async function listAdminUsers(query: {
   const limit = Math.min(100, Math.max(1, query.limit ?? 20));
   const filter: Record<string, unknown> = {};
   if (query.role && ["user", "seller", "admin"].includes(query.role)) filter.role = query.role;
-  if (query.sellerStatus && ["none", "pending", "approved", "rejected", "suspended"].includes(query.sellerStatus)) {
-    filter.sellerStatus = query.sellerStatus;
-  }
+  if (
+  query.sellerStatus &&
+  ["none", "pending", "approved", "rejected"].includes(query.sellerStatus)
+) {
+  filter.sellerStatus = query.sellerStatus;
+}
+
+if (query.suspended === true) {
+  filter.suspendedUntil = { $gt: new Date() };
+}
   if (query.search) {
     const regex = { $regex: escapeRegex(query.search), $options: "i" };
     filter.$or = [{ name: regex }, { email: regex }];
@@ -153,55 +162,179 @@ export async function listAdminUsers(query: {
   };
 }
 
-function mapUser(u: Record<string, unknown>, orderMap?: Map<string, number>, listingMap?: Map<string, number>, spentMap?: Map<string, number>) {
+function mapUser(
+  u: Record<string, unknown>,
+  orderMap?: Map<string, number>,
+  listingMap?: Map<string, number>,
+  spentMap?: Map<string, number>,
+) {
   const id = String(u.id ?? u._id ?? "");
+
+  const suspendedUntil =
+    u.suspendedUntil instanceof Date
+      ? u.suspendedUntil.toISOString()
+      : typeof u.suspendedUntil === "string"
+        ? u.suspendedUntil
+        : null;
+
   return {
     id,
     name: typeof u.name === "string" ? u.name : undefined,
     email: typeof u.email === "string" ? u.email : "",
     role: (u.role as "user" | "seller" | "admin") ?? "user",
-    sellerStatus: (u.sellerStatus as "none" | "pending" | "approved" | "rejected" | "suspended") ?? "none",
+    sellerStatus: (
+      ["none", "pending", "approved", "rejected"].includes(
+        String(u.sellerStatus),
+      )
+        ? u.sellerStatus
+        : "none"
+    ) as "none" | "pending" | "approved" | "rejected",
+    suspendedUntil,
     image: typeof u.image === "string" ? u.image : undefined,
     phone: typeof u.phone === "string" ? u.phone : undefined,
     address: typeof u.address === "string" ? u.address : undefined,
-    businessName: typeof u.businessName === "string" ? u.businessName : undefined,
-    businessDescription: typeof u.businessDescription === "string" ? u.businessDescription : undefined,
+    businessName:
+      typeof u.businessName === "string" ? u.businessName : undefined,
+    businessDescription:
+      typeof u.businessDescription === "string"
+        ? u.businessDescription
+        : undefined,
     isBanned: Boolean(u.isBanned),
-    createdAt: u.createdAt instanceof Date ? u.createdAt.toISOString() : undefined,
+    createdAt:
+      u.createdAt instanceof Date ? u.createdAt.toISOString() : undefined,
     totalOrders: orderMap?.get(id) ?? 0,
     totalListings: listingMap?.get(id) ?? 0,
     totalSpent: spentMap?.get(id) ?? 0,
   };
 }
 
-export async function updateAdminUser(targetId: string, actorId: string, patch: { role?: string; sellerStatus?: string; isBanned?: boolean }) {
+export async function updateAdminUser(
+  targetId: string,
+  actorId: string,
+  patch: {
+    role?: string;
+    sellerStatus?: string;
+    isBanned?: boolean;
+    suspendForDays?: number;
+    suspendedUntil?: null;
+  },
+) {
   const users = db.collection("user");
+
   const target = await users.findOne(userLookup(targetId) as never);
-  if (!target) throw new Error("User not found.");
-  if (targetId === actorId && patch.isBanned === true) throw new Error("You cannot ban your own admin account.");
-  if (targetId === actorId && patch.role && patch.role !== "admin") throw new Error("You cannot demote your own admin account.");
 
-  const update: Record<string, unknown> = { updatedAt: new Date() };
-  if (patch.role && ["user", "seller", "admin"].includes(patch.role)) update.role = patch.role;
-  if (patch.sellerStatus && ["none", "pending", "approved", "rejected", "suspended"].includes(patch.sellerStatus)) update.sellerStatus = patch.sellerStatus;
-  if (typeof patch.isBanned === "boolean") update.isBanned = patch.isBanned;
+  if (!target) {
+    throw new Error("User not found.");
+  }
 
-  await users.updateOne(userLookup(targetId) as never, { $set: update } as never);
+  if (targetId === actorId && patch.isBanned === true) {
+    throw new Error("You cannot ban your own admin account.");
+  }
+
+  if (targetId === actorId && patch.role && patch.role !== "admin") {
+    throw new Error("You cannot demote your own admin account.");
+  }
+
+  const update: Record<string, unknown> = {
+    updatedAt: new Date(),
+  };
+
+  if (patch.role !== undefined) {
+    if (!["user", "seller", "admin"].includes(patch.role)) {
+      throw new Error("Invalid user role.");
+    }
+
+    update.role = patch.role;
+  }
+
+  if (patch.sellerStatus !== undefined) {
+    if (
+      !["none", "pending", "approved", "rejected"].includes(
+        patch.sellerStatus,
+      )
+    ) {
+      throw new Error("Invalid seller status.");
+    }
+
+    update.sellerStatus = patch.sellerStatus;
+  }
+
+  if (typeof patch.isBanned === "boolean") {
+    update.isBanned = patch.isBanned;
+
+    // Revoking existing Better Auth sessions on ban ensures an already-signed-in
+    // account cannot keep using its cookie or JWT.
+    if (patch.isBanned === true) {
+      const targetIds = [String((target as { id?: unknown }).id ?? "")];
+      const objectId = (target as { _id?: { toHexString?: () => string } })._id;
+      if (objectId && typeof objectId.toHexString === "function") {
+        targetIds.push(objectId.toHexString());
+      }
+      await db.collection("session").deleteMany({
+        userId: { $in: targetIds.filter(Boolean) },
+      } as never);
+    }
+  }
+
+  // Suspend any role (user, seller, or admin) for exactly 15 days.
+  // Suspension is independent of isBanned: login and sessions stay valid.
+  if (patch.suspendForDays !== undefined) {
+    if (patch.suspendForDays !== 15) {
+      throw new Error("Account suspension must be 15 days.");
+    }
+
+    if (targetId === actorId) {
+      throw new Error("You cannot suspend your own admin account.");
+    }
+
+    update.suspendedUntil = new Date(
+      Date.now() + 15 * 24 * 60 * 60 * 1000,
+    );
+  }
+
+  // Unsuspend immediately without touching any other restriction.
+  if (patch.suspendedUntil === null) {
+    update.suspendedUntil = null;
+  }
+
+  await users.updateOne(
+    userLookup(targetId) as never,
+    { $set: update } as never,
+  );
+
   const updated = await users.findOne(userLookup(targetId) as never);
+
   return mapUser((updated ?? {}) as Record<string, unknown>);
 }
+export async function listAdminSellers(query: {
+  search?: string;
+  status?: string;
+  page?: number;
+  limit?: number;
+}) {
+  const status = query.status;
 
-export async function listAdminSellers(query: { search?: string; status?: string; page?: number; limit?: number }) {
-  const status = query.status && ["none", "pending", "approved", "rejected", "suspended"].includes(query.status)
-    ? query.status
-    : undefined;
-  return listAdminUsers({
+  if (
+    status &&
+    !["none", "pending", "approved", "rejected", "suspended"].includes(status)
+  ) {
+    throw new Error("Invalid seller status.");
+  }
+
+  const result = await listAdminUsers({
     search: query.search,
     role: "seller",
-    sellerStatus: status,
+    sellerStatus:
+      status && status !== "suspended" ? status : undefined,
+    suspended: status === "suspended",
     page: query.page,
     limit: query.limit,
-  }).then((result) => ({ sellers: result.users, meta: result.meta }));
+  });
+
+  return {
+    sellers: result.users,
+    meta: result.meta,
+  };
 }
 
 export async function getAdminUserDetails(userId: string) {

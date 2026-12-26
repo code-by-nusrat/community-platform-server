@@ -1,6 +1,6 @@
 import { Router } from "express";
 
-import { requireAuth } from "../../middleware/auth.js";
+import { requireActiveAccount, requireAuth } from "../../middleware/auth.js";
 import {
   addWishlistHandler,
   getWishlistHandler,
@@ -12,5 +12,5 @@ export const wishlistRouter = Router();
 wishlistRouter.use(requireAuth);
 
 wishlistRouter.get("/", getWishlistHandler);
-wishlistRouter.post("/", addWishlistHandler);
-wishlistRouter.delete("/:listingId", removeWishlistHandler);
+wishlistRouter.post("/", requireActiveAccount, addWishlistHandler);
+wishlistRouter.delete("/:listingId", requireActiveAccount, removeWishlistHandler);

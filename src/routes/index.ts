@@ -1,5 +1,6 @@
 import { Router } from "express";
 
+import accountRouter from "../modules/account/account.route.js";
 import adminRouter from "../modules/admin/admin.route.js";
 import { aiRouter } from "../modules/ai/ai.route.js";
 import { categoriesRouter } from "../modules/categories/categories.route.js";
@@ -16,6 +17,7 @@ import { wishlistRouter } from "../modules/wishlist/wishlist.route.js";
 
 const router = Router();
 
+router.use("/account", accountRouter);
 router.use("/admin", adminRouter);
 router.use("/ai", aiRouter);
 router.use("/categories", categoriesRouter);

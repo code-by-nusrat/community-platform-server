@@ -1,7 +1,16 @@
+
 import { Router } from "express";
 
-import { requireAuth } from "../../middleware/auth.js";
-import { requireApprovedSeller, requireRole } from "../../middleware/rbac.js";
+import {
+  requireAuth,
+  requireActiveAccount,
+} from "../../middleware/auth.js";
+
+import {
+  requireApprovedSeller,
+  requireRole,
+} from "../../middleware/rbac.js";
+
 import {
   adminListListingsHandler,
   adminReviewListingHandler,
@@ -16,17 +25,66 @@ import {
 
 export const listingsRouter = Router();
 
+// Public routes
 listingsRouter.get("/", getAllListings);
-listingsRouter.get("/mine", requireAuth, requireApprovedSeller, getMyListingsHandler);
-listingsRouter.get("/admin/all", requireAuth, requireRole("admin"), adminListListingsHandler);
+
+// Seller: view own listings
+// IMPORTANT: Keep this BEFORE /:id
+listingsRouter.get(
+  "/mine",
+  requireAuth,
+  requireApprovedSeller,
+  getMyListingsHandler,
+);
+
+// Admin routes
+listingsRouter.get(
+  "/admin/all",
+  requireAuth,
+  requireRole("admin"),
+  adminListListingsHandler,
+);
+
 listingsRouter.patch(
   "/admin/:id/review",
   requireAuth,
+  requireActiveAccount,
   requireRole("admin"),
   adminReviewListingHandler,
 );
+
+// Seller actions
+listingsRouter.post(
+  "/",
+  requireAuth,
+  requireActiveAccount,
+  requireApprovedSeller,
+  createListingHandler,
+);
+
+listingsRouter.patch(
+  "/:id/promote",
+  requireAuth,
+  requireActiveAccount,
+  requireApprovedSeller,
+  promoteListingHandler,
+);
+
+listingsRouter.patch(
+  "/:id",
+  requireAuth,
+  requireActiveAccount,
+  requireApprovedSeller,
+  updateListingHandler,
+);
+
+listingsRouter.delete(
+  "/:id",
+  requireAuth,
+  requireActiveAccount,
+  requireApprovedSeller,
+  deleteListingHandler,
+);
+
+// Keep this LAST among GET routes
 listingsRouter.get("/:id", getListingHandler);
-listingsRouter.post("/", requireAuth, requireApprovedSeller, createListingHandler);
-listingsRouter.patch("/:id", requireAuth, requireApprovedSeller, updateListingHandler);
-listingsRouter.patch("/:id/promote", requireAuth, promoteListingHandler);
-listingsRouter.delete("/:id", requireAuth, requireApprovedSeller, deleteListingHandler);
